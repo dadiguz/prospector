@@ -7,6 +7,7 @@ import { z } from "zod";
 import { all, get, json } from "../db";
 import { dataDir } from "../paths";
 import { readProfile } from "../profile";
+import { kvGet, kvJson } from "../kv";
 import { leerSitio, bajarFoto } from "./scrape";
 import { redactarBrochure, type BrochureDoc } from "./content";
 import { renderBrochure, type Marca } from "./template";
@@ -21,7 +22,7 @@ export const PAGINAS = 6;
 
 export const carpetaBrochure = (prospectId: number) => path.join(dataDir(), "brochures", String(prospectId));
 
-/** Marca de quien vende: ~/.prospector/brochure.json y ~/.prospector/marca/{logo,isotipo}.svg (fuera del repo). */
+/** Marca de quien vende: en la base (kv "marca" y "marca:logo.svg" / "marca:isotipo.svg"), fuera del repo. */
 const MarcaConfig = z.object({
   empresa: z.string().optional(),
   ubicacion: z.string().default(""),
@@ -32,17 +33,13 @@ const MarcaConfig = z.object({
 
 function leerMarca(dir: string): Marca {
   const perfil = readProfile();
-  let cfg = MarcaConfig.parse({});
-  try {
-    cfg = MarcaConfig.parse(JSON.parse(fs.readFileSync(path.join(dataDir(), "brochure.json"), "utf8")));
-  } catch {
-    /* sin configuración: se usa el perfil */
-  }
+  const leida = MarcaConfig.safeParse(kvJson("marca", "brochure.json") ?? {});
+  const cfg = leida.success ? leida.data : MarcaConfig.parse({});
   const copiar = (nombre: string) => {
-    const src = path.join(dataDir(), "marca", nombre);
-    if (!fs.existsSync(src)) return null;
+    const svg = kvGet(`marca:${nombre}`, path.join("marca", nombre));
+    if (svg == null) return null;
     fs.mkdirSync(path.join(dir, "marca"), { recursive: true });
-    fs.copyFileSync(src, path.join(dir, "marca", nombre));
+    fs.writeFileSync(path.join(dir, "marca", nombre), svg);
     return `marca/${nombre}`;
   };
   const tel = (perfil?.telefono ?? "").replace(/^\+52(\d{3})(\d{3})(\d{4})$/, "+52 $1 $2 $3");

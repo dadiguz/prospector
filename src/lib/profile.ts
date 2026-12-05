@@ -1,8 +1,7 @@
-import fs from "node:fs";
 import { z } from "zod";
-import { profilePath, settingsPath } from "./paths";
+import { kvJson, kvSet } from "./kv";
 
-/** Perfil del usuario (sección 14.2). Vive en ~/.prospector/perfil.json, nunca en el repo. */
+/** Perfil del usuario (sección 14.2). Vive en la base (kv "perfil"), nunca en el repo. */
 export const ProfileSchema = z.object({
   nombre: z.string().trim().min(2, "Escribe tu nombre completo"),
   correo: z.string().trim().email("Correo no válido"),
@@ -13,17 +12,12 @@ export const ProfileSchema = z.object({
 export type Profile = z.infer<typeof ProfileSchema>;
 
 export function readProfile(): Profile | null {
-  try {
-    const raw = JSON.parse(fs.readFileSync(profilePath(), "utf8"));
-    const p = ProfileSchema.safeParse(raw);
-    return p.success ? p.data : null;
-  } catch {
-    return null;
-  }
+  const p = ProfileSchema.safeParse(kvJson("perfil", "perfil.json"));
+  return p.success ? p.data : null;
 }
 
 export function writeProfile(p: Profile) {
-  fs.writeFileSync(profilePath(), JSON.stringify(p, null, 2) + "\n", { mode: 0o600 });
+  kvSet("perfil", JSON.stringify(p));
 }
 
 /** Ajustes no secretos: presupuesto, tope diario, modelos por nivel. */
@@ -45,13 +39,10 @@ export const SettingsSchema = z.object({
 export type Settings = z.infer<typeof SettingsSchema>;
 
 export function readSettings(): Settings {
-  try {
-    return SettingsSchema.parse(JSON.parse(fs.readFileSync(settingsPath(), "utf8")));
-  } catch {
-    return SettingsSchema.parse({});
-  }
+  const s = SettingsSchema.safeParse(kvJson("ajustes", "ajustes.json") ?? {});
+  return s.success ? s.data : SettingsSchema.parse({});
 }
 
 export function writeSettings(s: Settings) {
-  fs.writeFileSync(settingsPath(), JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
+  kvSet("ajustes", JSON.stringify(s));
 }

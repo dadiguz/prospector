@@ -19,5 +19,3 @@ export function dataDir(): string {
 }
 
 export const dbPath = () => path.join(dataDir(), "prospector.db");
-export const profilePath = () => path.join(dataDir(), "perfil.json");
-export const settingsPath = () => path.join(dataDir(), "ajustes.json");
