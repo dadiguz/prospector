@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { requireActor } from "@/lib/auth/actor";
 import { refresh } from "next/cache";
 import { z } from "zod";
 import { all, audit, get, json, run, tx } from "@/lib/db";
@@ -37,6 +38,7 @@ async function requireProfile() {
 /* ---------- Perfil y ajustes ---------- */
 
 export async function saveProfile(_: FormState, fd: FormData): Promise<FormState> {
+  await requireActor();
   const raw = Object.fromEntries(["nombre", "correo", "telefono", "empresa", "puesto"].map((k) => [k, String(fd.get(k) ?? "")]));
   const parsed = ProfileSchema.safeParse(raw);
   if (!parsed.success) return { error: parsed.error.issues[0].message, fields: raw };
@@ -49,6 +51,7 @@ export async function saveProfile(_: FormState, fd: FormData): Promise<FormState
 }
 
 export async function saveApiKey(_: FormState, fd: FormData): Promise<FormState> {
+  await requireActor();
   const key = String(fd.get("apiKey") ?? "").trim();
   if (!key) return { error: "Pega tu API key." };
   const v = await validateApiKey(key);
@@ -61,12 +64,14 @@ export async function saveApiKey(_: FormState, fd: FormData): Promise<FormState>
 }
 
 export async function removeApiKey() {
+  await requireActor();
   await deleteSecret("anthropic_api_key");
   await audit((await readProfile())?.correo ?? "owner", "api_key_borrada");
   refresh();
 }
 
 export async function saveSettings(_: FormState, fd: FormData): Promise<FormState> {
+  await requireActor();
   const current = await readSettings();
   const parsed = SettingsSchema.safeParse({
     ...current,
@@ -84,6 +89,7 @@ export async function saveSettings(_: FormState, fd: FormData): Promise<FormStat
 /* ---------- Prospectos ---------- */
 
 export async function createDraft(prospectId: number, sinVariables = true): Promise<FormState> {
+  await requireActor();
   const profile = await requireProfile();
   const p = await get<{ project_id: number; estado: string; lista: string }>("SELECT project_id, estado, lista FROM prospects WHERE id = ?", prospectId);
   if (!p) return { error: "Prospecto no encontrado." };
@@ -109,6 +115,7 @@ export async function createDraft(prospectId: number, sinVariables = true): Prom
 
 /** Registra que el usuario ya mandó el WhatsApp desde su teléfono (la app no envía WhatsApp). */
 export async function markWhatsappSent(prospectId: number, texto: string, telefono: string): Promise<FormState> {
+  await requireActor();
   const profile = await requireProfile();
   const tel = z.string().regex(/^\d{10,13}$/).safeParse(telefono);
   if (!tel.success) return { error: "Teléfono no válido." };
@@ -129,12 +136,14 @@ export async function markWhatsappSent(prospectId: number, texto: string, telefo
 }
 
 export async function discardProspect(prospectId: number, motivo: string) {
+  await requireActor();
   await run("UPDATE prospects SET lista = 'descartado', estado = 'descartado', motivo_descarte = ?, actualizado_en = datetime('now') WHERE id = ?", motivo || "Descartado a mano", prospectId);
   await run("UPDATE messages SET estado = 'descartado' WHERE prospect_id = ? AND estado IN ('borrador','aprobado')", prospectId);
   refresh();
 }
 
 export async function postponeProspect(prospectId: number, fecha: string) {
+  await requireActor();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return;
   await run("UPDATE prospects SET estado = 'en_espera', no_contactar_antes_de = ? WHERE id = ?", fecha, prospectId);
   await run("INSERT INTO followups (prospect_id, tipo, fecha, motivo) VALUES (?, 'retomar', ?, 'Pospuesto en la revisión')", prospectId, fecha);
@@ -144,6 +153,7 @@ export async function postponeProspect(prospectId: number, fecha: string) {
 /* ---------- Borradores ---------- */
 
 export async function updateDraft(_: FormState, fd: FormData): Promise<FormState> {
+  await requireActor();
   const id = Number(fd.get("id"));
   const asunto = String(fd.get("asunto") ?? "");
   const cuerpo = String(fd.get("cuerpo") ?? "");
@@ -158,6 +168,7 @@ export async function updateDraft(_: FormState, fd: FormData): Promise<FormState
 }
 
 export async function discardDraft(messageId: number) {
+  await requireActor();
   const m = await get<{ prospect_id: number }>("SELECT prospect_id FROM messages WHERE id = ?", messageId);
   await run("UPDATE messages SET estado = 'descartado' WHERE id = ?", messageId);
   if (m) await run("UPDATE prospects SET estado = 'investigado' WHERE id = ? AND estado = 'borrador'", m.prospect_id);
@@ -192,6 +203,7 @@ async function checkBatch(projectId: number, messageIds: number[]): Promise<{ ro
  * Registrar como enviado (modo sin Gmail): el usuario lo mandó desde su correo.
  */
 export async function markSent(projectId: number, messageIds: number[]): Promise<FormState> {
+  await requireActor();
   const profile = await requireProfile();
   const check = await checkBatch(projectId, messageIds);
   if ("error" in check) return { error: check.error };
@@ -220,6 +232,7 @@ const ReplyInput = z.object({
 });
 
 export async function recordReply(_: FormState, fd: FormData): Promise<FormState> {
+  await requireActor();
   const parsed = ReplyInput.safeParse({
     messageId: Number(fd.get("messageId")),
     clasificacion: fd.get("clasificacion"),
@@ -287,6 +300,7 @@ ${f.pend ?? "(vacío)"}`;
 
 /** Propone una respuesta a quien contestó (cualquier clasificación). Con indicación, rehace la anterior. */
 export async function suggestReply(replyId: number, indicacion?: string): Promise<FormState> {
+  await requireActor();
   const ind = Indicacion.safeParse(indicacion);
   if (!ind.success) return { error: "La indicación es demasiado larga." };
   const r = await get<{ resumen: string; pide: string | null; quien_respondio: string | null; clasificacion: string; sugerencia: string | null; project_id: number; nombre: string; asunto: string; cuerpo: string }>(
@@ -322,6 +336,7 @@ Escribe solo el cuerpo de la respuesta.`,
 
 /** A los cuántos días sin respuesta toca dar seguimiento (ajuste global). */
 export async function setFollowupDays(dias: number): Promise<FormState> {
+  await requireActor();
   const n = z.number().int().min(1).max(60).safeParse(dias);
   if (!n.success) return { error: "Escribe un número de días entre 1 y 60." };
   await writeSettings({ ...await readSettings(), diasSeguimiento: n.data });
@@ -331,6 +346,7 @@ export async function setFollowupDays(dias: number): Promise<FormState> {
 
 /** Lee todo el hilo de Gmail de quien respondió y propone el siguiente mensaje. */
 export async function suggestThreadFollowup(replyId: number, indicacion?: string): Promise<FormState> {
+  await requireActor();
   const ind = Indicacion.safeParse(indicacion);
   if (!ind.success) return { error: "La indicación es demasiado larga." };
   const r = await get<{ message_id: number; project_id: number; nombre: string; clasificacion: string; resumen: string; asunto: string; cuerpo: string; gmail_thread_id: string | null; seguimiento: string | null }>(
@@ -385,6 +401,7 @@ Escribe solo el cuerpo del mensaje.`,
 
 /** Propone un seguimiento para un correo enviado que no tuvo respuesta. */
 export async function suggestFollowup(messageId: number, indicacion?: string): Promise<FormState> {
+  await requireActor();
   const ind = Indicacion.safeParse(indicacion);
   if (!ind.success) return { error: "La indicación es demasiado larga." };
   const m = await get<{ project_id: number; nombre: string; asunto: string; cuerpo: string; seguimiento: string | null; dias: number; canal: string }>(
@@ -418,6 +435,7 @@ Escribe solo el texto del seguimiento.`,
 
 /** Brochure para quien respondió: lee su sitio, redacta y exporta PDF + imágenes. Tarda alrededor de un minuto. */
 export async function makeBrochure(replyId: number, indicacion?: string): Promise<FormState> {
+  await requireActor();
   const ind = Indicacion.safeParse(indicacion);
   if (!ind.success) return { error: "La indicación es demasiado larga." };
   await requireProfile();
@@ -433,6 +451,7 @@ export async function makeBrochure(replyId: number, indicacion?: string): Promis
 /* ---------- Búsqueda ---------- */
 
 export async function startSearch(_: FormState, fd: FormData): Promise<FormState> {
+  await requireActor();
   await requireProfile();
   const segmentId = Number(fd.get("segmentId"));
   const cuantos = Math.max(1, Math.min(25, Number(fd.get("cuantos") ?? 10)));
@@ -450,6 +469,7 @@ export async function startSearch(_: FormState, fd: FormData): Promise<FormState
 
 /** Vuelve a lanzar una búsqueda terminada con los mismos parámetros, sin repetir prospectos. */
 export async function repeatSearch(jobId: number): Promise<FormState> {
+  await requireActor();
   await requireProfile();
   try {
     await repeatSearchJob(jobId);
@@ -461,6 +481,7 @@ export async function repeatSearch(jobId: number): Promise<FormState> {
 }
 
 export async function cancelJob(jobId: number): Promise<FormState> {
+  await requireActor();
   await cancelJobImpl(jobId);
   refresh();
   return { ok: true, message: "Búsqueda cancelada. Lo encontrado se queda." };
@@ -469,6 +490,7 @@ export async function cancelJob(jobId: number): Promise<FormState> {
 /* ---------- Gmail ---------- */
 
 export async function saveGmailClient(_: FormState, fd: FormData): Promise<FormState> {
+  await requireActor();
   const clientId = String(fd.get("clientId") ?? "").trim();
   const clientSecret = String(fd.get("clientSecret") ?? "").trim();
   if (!/\.apps\.googleusercontent\.com$/.test(clientId)) return { error: "El Client ID termina en .apps.googleusercontent.com." };
@@ -480,6 +502,7 @@ export async function saveGmailClient(_: FormState, fd: FormData): Promise<FormS
 }
 
 export async function disconnectGmail() {
+  await requireActor();
   await gmailDisconnect();
   await audit((await readProfile())?.correo ?? "owner", "gmail_desconectado");
   refresh();
@@ -514,6 +537,7 @@ async function gmailPriorProblems(rows: BatchRow[]): Promise<string[]> {
 
 /** Crea o actualiza los borradores en Gmail, etiquetados. No envía. */
 export async function pushDraftsToGmail(projectId: number, messageIds: number[]): Promise<FormState> {
+  await requireActor();
   const profile = await requireProfile();
   const check = await checkBatch(projectId, messageIds);
   if ("error" in check) return { error: check.error };
@@ -538,6 +562,7 @@ export async function pushDraftsToGmail(projectId: number, messageIds: number[])
  * solo el primero de la tanda (redirecciones y firma), como antes.
  */
 export async function sendViaGmail(projectId: number, messageIds: number[], opts: { verificar?: boolean } = {}): Promise<FormState> {
+  await requireActor();
   const verificar = opts.verificar ?? true;
   const profile = await requireProfile();
   const check = await checkBatch(projectId, messageIds);
@@ -582,6 +607,7 @@ export async function sendViaGmail(projectId: number, messageIds: number[], opts
 
 /** Manda una copia a tu propio buzón para ver cómo llega (las pruebas van a buzones propios). */
 export async function sendTestToMe(messageId: number): Promise<FormState> {
+  await requireActor();
   const profile = await requireProfile();
   const m = await get<{ asunto: string; cuerpo: string }>("SELECT asunto, cuerpo FROM messages WHERE id = ?", messageId);
   if (!m) return { error: "Borrador no encontrado." };
@@ -597,6 +623,7 @@ export async function sendTestToMe(messageId: number): Promise<FormState> {
 }
 
 export async function syncInbox(projectId: number): Promise<FormState> {
+  await requireActor();
   try {
     const r = await syncReplies(projectId);
     refresh();
@@ -614,6 +641,7 @@ export async function syncInbox(projectId: number): Promise<FormState> {
 
 /** Revisión humana de una clasificación automática. */
 export async function confirmReply(replyId: number, clasificacion: string): Promise<FormState> {
+  await requireActor();
   const c = z.enum(["interesado", "acuse", "no_ahora", "no", "rebote", "auto_respuesta", "vacia", "baja", "otro"]).parse(clasificacion);
   const r = await get<{ message_id: number; resumen: string; quien_respondio: string | null; en_copia: string | null; pide: string | null; fecha: string; gmail_message_id: string | null; clasificacion: string }>(
     "SELECT * FROM reply_events WHERE id = ?", replyId);
@@ -638,6 +666,7 @@ export async function confirmReply(replyId: number, clasificacion: string): Prom
 /* ---------- Proyectos (.md) ---------- */
 
 export async function importProjectMd(_: FormState, fd: FormData): Promise<FormState> {
+  await requireActor();
   const file = fd.get("archivo");
   if (!(file instanceof File) || file.size === 0) return { error: "Elige un archivo .md." };
   if (file.size > 1_000_000) return { error: "El archivo es demasiado grande para ser un proyecto." };
@@ -654,6 +683,7 @@ export async function importProjectMd(_: FormState, fd: FormData): Promise<FormS
 /* ---------- Editor de proyectos ---------- */
 
 export async function saveProject(doc: ProjectDoc, existingSlug: string | null): Promise<FormState & { slug?: string }> {
+  await requireActor();
   const clean = cleanDoc(doc);
   if (existingSlug) clean.slug = existingSlug;
   else {
@@ -677,6 +707,7 @@ export async function saveProject(doc: ProjectDoc, existingSlug: string | null):
 
 /** Guarda en el directorio los correos elegidos de una carga y, si traen proyecto, los agrega como prospectos. */
 export async function importarCarga(filas: unknown[]): Promise<FormState & { directorio?: number; prospectos?: number }> {
+  await requireActor();
   await requireProfile();
   const parsed = z.array(FilaImport).max(2000).safeParse(filas);
   if (!parsed.success) return { error: "Hay filas con datos inválidos." };
@@ -703,6 +734,7 @@ const CambiosCarga = z.object({
 
 /** Guarda lo que cambia en una carga (proyectos elegidos, ideas, agregados, título). */
 export async function guardarCambiosCarga(id: number, cambios: unknown): Promise<FormState> {
+  await requireActor();
   await requireProfile();
   const d = CambiosCarga.safeParse(cambios);
   if (!d.success || !Number.isInteger(id)) return { error: "No se pudo guardar la carga." };
@@ -713,6 +745,7 @@ export async function guardarCambiosCarga(id: number, cambios: unknown): Promise
 
 /** Quita una carga del historial. Lo que ya se agregó al directorio se queda. */
 export async function eliminarCarga(id: number): Promise<FormState> {
+  await requireActor();
   await requireProfile();
   if (!Number.isInteger(id)) return { error: "Carga inválida." };
   await run("DELETE FROM cargas WHERE id = ?", id);
@@ -722,6 +755,7 @@ export async function eliminarCarga(id: number): Promise<FormState> {
 
 /** Vuelve a pensar las ideas de proyecto o segmento con los correos que siguen sin proyecto. */
 export async function repensarIdeas(filas: unknown[]): Promise<FormState & { ideas?: IdeaProyecto[] }> {
+  await requireActor();
   await requireProfile();
   const d = z
     .array(z.object({ correo: z.string().max(320), negocio: z.string().max(300), giro: z.string().max(500).optional(), descripcion: z.string().max(1000), idea: z.string().max(1000) }))
@@ -739,6 +773,7 @@ export async function repensarIdeas(filas: unknown[]): Promise<FormState & { ide
 
 /** Agrega una idea de la carga como segmento nuevo de un proyecto existente. */
 export async function crearSegmentoDesdeIdea(slug: string, titulo: string, idea: string): Promise<FormState & { segmento?: string }> {
+  await requireActor();
   await requireProfile();
   const d = z.object({ slug: z.string().min(1).max(120), titulo: z.string().max(200), idea: z.string().trim().min(10).max(4000) }).safeParse({ slug, titulo, idea });
   if (!d.success) return { error: "La idea es muy corta." };
@@ -753,6 +788,7 @@ export async function crearSegmentoDesdeIdea(slug: string, titulo: string, idea:
 }
 
 export async function crearProyectoDesdeIdea(idea: string): Promise<FormState & { slug?: string; nombre?: string; icono?: string | null; color?: string | null }> {
+  await requireActor();
   await requireProfile();
   const texto = z.string().trim().min(10).max(4000).safeParse(idea);
   if (!texto.success) return { error: "La idea es muy corta." };
@@ -770,6 +806,7 @@ export async function crearProyectoDesdeIdea(idea: string): Promise<FormState & 
 }
 
 export async function improveField(campo: string, etiqueta: string, valor: string, contexto: string): Promise<{ sugerencia?: string; motivo?: string; error?: string }> {
+  await requireActor();
   if (!(campo in CAMPOS)) return { error: "Campo no reconocido." };
   try {
     return await improveText(campo as Campo, etiqueta.slice(0, 120), valor, contexto);
@@ -783,6 +820,7 @@ export async function improveField(campo: string, etiqueta: string, valor: strin
 
 /** Arma una tanda con los borradores que eligió la pantalla (los siguientes N sin tanda). */
 export async function armarTanda(projectId: number, ids: number[]): Promise<FormState & { loteId?: number }> {
+  await requireActor();
   await requireProfile();
   const d = z.array(z.number().int()).min(1).max(500).safeParse(ids);
   if (!d.success) return { error: "No hay borradores para la tanda." };
@@ -793,6 +831,7 @@ export async function armarTanda(projectId: number, ids: number[]): Promise<Form
 }
 
 export async function deshacerTanda(loteId: number): Promise<FormState> {
+  await requireActor();
   await requireProfile();
   await deshacerLote(z.number().int().parse(loteId));
   refresh();
@@ -800,6 +839,7 @@ export async function deshacerTanda(loteId: number): Promise<FormState> {
 }
 
 export async function renombrarTanda(loteId: number, nombre: string): Promise<FormState> {
+  await requireActor();
   await requireProfile();
   const n = z.string().trim().min(1).max(80).safeParse(nombre);
   if (!n.success) return { error: "Escribe un nombre." };
@@ -809,6 +849,7 @@ export async function renombrarTanda(loteId: number, nombre: string): Promise<Fo
 }
 
 export async function quitarImagenTanda(loteId: number, archivo: string): Promise<FormState> {
+  await requireActor();
   await requireProfile();
   await quitarImagen(z.number().int().parse(loteId), z.string().max(60).parse(archivo));
   refresh();
@@ -817,6 +858,7 @@ export async function quitarImagenTanda(loteId: number, archivo: string): Promis
 
 /** Aplica la misma indicación a todos los borradores de la tanda (el validador vuelve a revisar cada uno). */
 export async function cambiarTanda(loteId: number, indicacion: string): Promise<FormState> {
+  await requireActor();
   await requireProfile();
   const t = z.string().trim().min(3).max(1000).safeParse(indicacion);
   if (!t.success) return { error: "Escribe qué quieres cambiar." };
@@ -837,6 +879,7 @@ export async function cambiarTanda(loteId: number, indicacion: string): Promise<
 
 /** Crea borradores para los prospectos seleccionados; reporta los que se saltó y por qué. */
 export async function createDraftsBulk(prospectIds: number[], sinVariables = true): Promise<FormState & { creados?: number }> {
+  await requireActor();
   const ids = z.array(z.number().int()).max(200).parse(prospectIds);
   let creados = 0;
   const saltados: string[] = [];
@@ -858,6 +901,7 @@ export async function createDraftsBulk(prospectIds: number[], sinVariables = tru
 }
 
 export async function tagProspects(projectId: number, prospectIds: number[], nombre: string): Promise<FormState> {
+  await requireActor();
   const ids = z.array(z.number().int()).min(1).max(500).parse(prospectIds);
   if (!nombre.trim()) return { error: "Escribe el nombre de la etiqueta." };
   const labelId = await userTag(projectId, nombre);
@@ -867,6 +911,7 @@ export async function tagProspects(projectId: number, prospectIds: number[], nom
 }
 
 export async function untagProspect(prospectId: number, labelId: number) {
+  await requireActor();
   await run("DELETE FROM label_links WHERE prospect_id = ? AND label_id = ? AND label_id IN (SELECT id FROM labels WHERE tipo = 'usuario')", prospectId, labelId);
   refresh();
 }
@@ -880,6 +925,7 @@ const SegmentInput = z.object({
 });
 
 export async function saveSegment(projectId: number, segmentId: number | null, input: { nombre: string; definicion: string; consultas: string[] }): Promise<FormState> {
+  await requireActor();
   const p = SegmentInput.safeParse(input);
   if (!p.success) return { error: p.error.issues[0].message };
   const { nombre, definicion, consultas } = p.data;
@@ -900,6 +946,7 @@ export async function saveSegment(projectId: number, segmentId: number | null, i
 }
 
 export async function archiveSegment(projectId: number, segmentId: number): Promise<FormState> {
+  await requireActor();
   await run("UPDATE segments SET estado = 'archivado' WHERE id = ? AND project_id = ?", segmentId, projectId);
   refresh();
   return { ok: true, message: "Segmento archivado. Sus prospectos y búsquedas se conservan." };
@@ -907,6 +954,7 @@ export async function archiveSegment(projectId: number, segmentId: number): Prom
 
 /** Quita las variables sin llenar de los borradores (frases sin dato) y los vuelve a validar. */
 export async function removeDraftVariables(projectId: number, messageIds?: number[]): Promise<FormState> {
+  await requireActor();
   const rows = (await all<{ id: number; asunto: string; cuerpo: string; nombre: string; ficha_json: string }>(
     `SELECT m.id, m.asunto, m.cuerpo, o.nombre, p.ficha_json FROM messages m JOIN prospects p ON p.id = m.prospect_id
      JOIN organizations o ON o.id = p.organization_id
@@ -927,6 +975,7 @@ export async function removeDraftVariables(projectId: number, messageIds?: numbe
 
 /** Arreglos automáticos elegidos en el apartado "Problemas" de Borradores. Cada borrador se vuelve a validar. */
 export async function fixDrafts(projectId: number, arreglos: { regla: string; ids: number[] }[]): Promise<FormState> {
+  await requireActor();
   const lista = z.array(z.object({ regla: z.enum(Object.keys(ARREGLOS_AUTO) as [string, ...string[]]), ids: z.array(z.number().int()).max(500) })).max(20).parse(arreglos);
   const porId = new Map<number, string[]>();
   for (const a of lista) for (const id of a.ids) porId.set(id, [...(porId.get(id) ?? []), a.regla]);
@@ -955,6 +1004,7 @@ export async function fixDrafts(projectId: number, arreglos: { regla: string; id
 
 /** Aplica las propuestas del asistente que el usuario aprobó. Cada una se vuelve a validar. */
 export async function applyAssistant(projectId: number, propuestas: Propuesta[]): Promise<FormState> {
+  await requireActor();
   const ps = z.array(z.object({ tipo: z.string() }).passthrough()).max(300).parse(propuestas) as unknown as Propuesta[];
   const partes: string[] = [];
   const e = await applyEdits(projectId, ps);

@@ -6,7 +6,8 @@ import { usePathname } from "next/navigation";
 import type { SidebarProject } from "@/lib/queries";
 import { ProjectIcon } from "@/lib/project-icons";
 import { AppLogo } from "./logo";
-import { BookUser, ChevronDown, Upload, House, Inbox, LayoutGrid, Menu, Plus, Search, Settings, SlidersHorizontal, SquarePen, Users, Check } from "lucide-react";
+import { salir } from "@/app/login/acciones";
+import { BookUser, ChevronDown, Upload, House, Inbox, LayoutGrid, LogOut, Menu, Plus, Search, Settings, SlidersHorizontal, SquarePen, Users, Check } from "lucide-react";
 
 /* Iconos de línea al estilo de los símbolos del sistema. */
 const ic = { size: 18, strokeWidth: 1.6, "aria-hidden": true } as const;
@@ -65,7 +66,28 @@ function Item({ href, icon, label, active, count, tone, onNavigate }: { href: st
   );
 }
 
-export function Sidebar({ projects }: { projects: SidebarProject[] }) {
+export type UsuarioSidebar = { nombre: string; correo: string; avatar: string | null };
+
+function Usuario({ usuario }: { usuario: UsuarioSidebar }) {
+  return (
+    <div className="flex items-center gap-2.5 px-3 pt-2">
+      {usuario.avatar ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={usuario.avatar} alt="" width={26} height={26} referrerPolicy="no-referrer" className="h-[26px] w-[26px] shrink-0 rounded-full" />
+      ) : (
+        <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full bg-[#e9e6dc] text-xs font-medium text-ink-2">{usuario.nombre.slice(0, 1).toUpperCase()}</span>
+      )}
+      <span className="min-w-0 flex-1 truncate text-sm text-ink" title={usuario.correo}>{usuario.nombre}</span>
+      <form action={salir}>
+        <button type="submit" className="btn btn-quiet btn-sm btn-icon text-ink-3" aria-label="Salir" title="Salir">
+          <LogOut size={15} strokeWidth={1.7} aria-hidden />
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function Sidebar({ projects, usuario }: { projects: SidebarProject[]; usuario: UsuarioSidebar | null }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false); // cajón en pantallas angostas
   const [picker, setPicker] = useState(false);
@@ -176,6 +198,7 @@ export function Sidebar({ projects }: { projects: SidebarProject[] }) {
       <nav className="mt-auto space-y-0.5 border-t border-line pt-4" aria-label="General">
         <Item href="/" icon={ICON.inicio} label="Todos los proyectos" active={is("/")} onNavigate={cerrar} />
         <Item href="/ajustes" icon={ICON.ajustes} label="Ajustes" active={starts("/ajustes")} onNavigate={cerrar} />
+        {usuario && <Usuario usuario={usuario} />}
       </nav>
     </div>
   );

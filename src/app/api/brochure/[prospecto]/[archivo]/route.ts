@@ -1,3 +1,4 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { type NextRequest } from "next/server";
 import { get } from "@/lib/db";
 import { carpetaBrochure } from "@/lib/brochure";
@@ -5,6 +6,8 @@ import { leerArchivo } from "@/lib/archivos";
 
 /** Sirve el PDF o una página del brochure de un prospecto. Solo esos nombres de archivo. */
 export async function GET(req: NextRequest, ctx: RouteContext<"/api/brochure/[prospecto]/[archivo]">) {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   const { prospecto, archivo } = await ctx.params;
   const id = Number(prospecto);
   if (!/^\d{1,9}$/.test(prospecto) || !/^(brochure\.pdf|pagina-[1-6]\.png)$/.test(archivo)) return new Response("No encontrado", { status: 404 });

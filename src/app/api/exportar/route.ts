@@ -1,8 +1,11 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { connection } from "next/server";
 import { exportarTodo } from "@/lib/exportar";
 
 /** Descarga todos los datos: un .zip con un JSON por tabla y un manifiesto. Sin secretos. */
 export async function GET() {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   await connection();
   const fecha = new Date().toISOString().slice(0, 10);
   let datos: Buffer;

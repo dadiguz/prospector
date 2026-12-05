@@ -1,3 +1,4 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { z } from "zod";
 import { connection } from "next/server";
 import { readProfile } from "@/lib/profile";
@@ -18,6 +19,8 @@ const Body = z.object({
 
 /** Lee (de texto o de una liga) y clasifica una carga de correos; la guarda en el historial. NDJSON con el avance. */
 export async function POST(req: Request) {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   await connection();
   const b = Body.safeParse(await req.json().catch(() => null));
   if (!b.success || (!b.data.url && (b.data.texto ?? "").trim().length < 5)) return Response.json({ error: "No hay datos para leer." }, { status: 400 });

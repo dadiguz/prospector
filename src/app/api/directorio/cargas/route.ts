@@ -1,3 +1,4 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { z } from "zod";
 import { connection } from "next/server";
 import { guardarCarga, tituloSugerido, type EstadoCarga } from "@/lib/carga";
@@ -12,6 +13,8 @@ const Body = z.object({
 
 /** Guarda en el historial una carga que solo vivía en el navegador. */
 export async function POST(req: Request) {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   await connection();
   const b = Body.safeParse(await req.json().catch(() => null));
   if (!b.success) return Response.json({ error: "Datos inválidos." }, { status: 400 });

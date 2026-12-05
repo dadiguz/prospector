@@ -1,9 +1,12 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { NextResponse, type NextRequest } from "next/server";
 import { handleCallback } from "@/lib/gmail/oauth";
 import { audit } from "@/lib/db";
 import { readProfile } from "@/lib/profile";
 
 export async function GET(req: NextRequest) {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   const p = req.nextUrl.searchParams;
   const back = (msg: string) => NextResponse.redirect(new URL(`/ajustes?gmail=${encodeURIComponent(msg)}`, req.nextUrl.origin));
   if (p.get("error")) return back(p.get("error") === "access_denied" ? "Cancelaste la conexión con Google." : `Google devolvió: ${p.get("error")}`);

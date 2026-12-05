@@ -39,7 +39,7 @@ Google Cloud Console → APIs y servicios → Credenciales → **ID de cliente O
 - Orígenes autorizados: `{AUTH_URL}`
 - URI de redireccionamiento autorizado: `{AUTH_URL}/api/auth/callback/google`
 
-Copia el ID y el secreto a `AUTH_GOOGLE_ID` y `AUTH_GOOGLE_SECRET` y vuelve a desplegar.
+Copia el ID y el secreto a `AUTH_GOOGLE_ID` y `AUTH_GOOGLE_SECRET` y vuelve a desplegar. Solo entran correos verificados de `ALLOWED_EMAIL_DOMAIN`; cada usuario queda en la tabla `users`.
 
 ## 5. Pasar los datos de la Mac
 

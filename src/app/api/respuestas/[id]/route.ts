@@ -1,3 +1,4 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { connection } from "next/server";
 import { all, get, json } from "@/lib/db";
 import { gmailStatus } from "@/lib/gmail/oauth";
@@ -9,6 +10,8 @@ export type HiloMensaje = { de: string; para: string; cc: string | null; fecha: 
 
 /** Detalle de una respuesta: hilo completo, quién es el prospecto y la sugerencia de respuesta. */
 export async function GET(_req: Request, ctx: RouteContext<"/api/respuestas/[id]">) {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   await connection();
   const raw = (await ctx.params).id;
   if (!/^\d{1,9}$/.test(raw)) return Response.json({ error: "No encontrada" }, { status: 404 });

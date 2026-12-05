@@ -1,3 +1,4 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { connection } from "next/server";
 import { agregarImagen } from "@/lib/lotes";
 
@@ -5,6 +6,8 @@ const TIPOS = ["image/jpeg", "image/png", "image/webp", "image/gif", "image/heic
 
 /** Sube una imagen a la tanda (se ajusta a 1200 px y se guarda como JPG). */
 export async function POST(req: Request, ctx: RouteContext<"/api/lotes/[id]">) {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   await connection();
   const raw = (await ctx.params).id;
   if (!/^\d{1,9}$/.test(raw)) return Response.json({ error: "No encontrado" }, { status: 404 });

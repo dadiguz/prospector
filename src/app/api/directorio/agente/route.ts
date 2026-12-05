@@ -1,3 +1,4 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { z } from "zod";
 import { connection } from "next/server";
 import { buscarFuentes } from "@/lib/carga-fuentes";
@@ -6,6 +7,8 @@ const Body = z.object({ pedido: z.string().trim().min(3).max(1000) });
 
 /** El agente busca de dónde sacar los datos. NDJSON: actividad y, al final, las fuentes. No descarga nada. */
 export async function POST(req: Request) {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   await connection();
   const b = Body.safeParse(await req.json().catch(() => null));
   if (!b.success) return Response.json({ error: "Escribe qué buscar." }, { status: 400 });

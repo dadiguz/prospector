@@ -1,3 +1,4 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { z } from "zod";
 import { connection } from "next/server";
 import { get } from "@/lib/db";
@@ -14,6 +15,8 @@ const Body = z.object({
 
 /** Asistente del proyecto. Responde en NDJSON: avisos en vivo ("actividad") y al final la respuesta con propuestas. */
 export async function POST(req: Request) {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   await connection();
   const b = Body.safeParse(await req.json().catch(() => null));
   if (!b.success) return Response.json({ error: "Solicitud inválida" }, { status: 400 });

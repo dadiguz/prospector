@@ -210,6 +210,14 @@ export async function tx<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Cliente para @auth/pg-adapter: el mismo pool, con las migraciones ya aplicadas. Su SQL va tal cual (sin traducir). */
+export const pgAuth = {
+  async query(sql: string, params?: unknown[]) {
+    await listo();
+    return pool().query(sql, params);
+  },
+} as unknown as Pool;
+
 export async function cerrarDb() {
   await estado.pool?.end();
   estado.pool = undefined;

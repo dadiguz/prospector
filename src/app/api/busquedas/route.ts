@@ -1,8 +1,11 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { connection } from "next/server";
 import { all, json } from "@/lib/db";
 
 /** Búsquedas en curso o en cola (todas los proyectos) y las que terminaron hace poco, para el panel lateral. */
 export async function GET() {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   await connection(); // siempre al momento: nunca se prerenderiza
   const rows = await all<{
     id: number; estado: string; mensaje: string | null; actividad_json: string; presupuesto_json: string; creado_en: string; actualizado_en: string;

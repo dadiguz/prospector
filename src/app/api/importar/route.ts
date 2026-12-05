@@ -1,8 +1,11 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { connection } from "next/server";
 import { importarTodo } from "@/lib/importar";
 
 /** Recibe un .zip de "Exportar todo" y reemplaza los datos (guarda antes una copia de lo actual). */
 export async function POST(req: Request) {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   await connection();
   const fd = await req.formData().catch(() => null);
   const f = fd?.get("archivo");

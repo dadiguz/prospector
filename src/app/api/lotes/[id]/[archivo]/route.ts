@@ -1,8 +1,11 @@
+import { requireActorApi } from "@/lib/auth/actor";
 import { connection } from "next/server";
 import { carpetaLote } from "@/lib/lotes";
 import { leerArchivo } from "@/lib/archivos";
 
 export async function GET(_: Request, ctx: RouteContext<"/api/lotes/[id]/[archivo]">) {
+  const sesion = await requireActorApi();
+  if (sesion.error) return sesion.error;
   await connection();
   const { id, archivo } = await ctx.params;
   if (!/^\d{1,9}$/.test(id) || !/^img-\d+\.jpg$/.test(archivo)) return new Response("No encontrado", { status: 404 });
