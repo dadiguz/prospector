@@ -1,36 +1,77 @@
-import fs from "node:fs";
-import path from "node:path";
 import zlib from "node:zlib";
+import { all, tx } from "@/lib/db";
+import { migrations } from "@/lib/db/migrations";
 
 /**
- * "Exportar todo": con Postgres vuelve en el paso 5 (respaldo con todas las tablas y archivos).
- * Se conservan el zip y la lectura de la carpeta de datos para entonces.
- * Nunca incluye secretos (llavero, archivo cifrado, sal) ni los logs.
+ * "Exportar todo": un .zip con manifiesto.json (formato, versión del esquema, fecha y filas por tabla)
+ * y tablas/<tabla>.json con las filas de cada tabla (bytea en base64). Todo sale de la misma foto de la
+ * base. Nunca incluye secretos (las claves kv "secreto:…").
  */
-export const NO_EXPORTAR = new Set([
-  "secretos.enc.json",
-  ".sal",
-  "logs",
-  "respaldos",
-  "prospector.db",
-  "prospector.db-wal",
-  "prospector.db-shm",
-  "prospector.db.importando",
-]);
+export const FORMATO = 2; // 1 era el respaldo con el archivo SQLite
+export const ES_SECRETO = "secreto:%";
+
+export type Manifiesto = {
+  app: "prosp";
+  formato: number;
+  esquema: number;
+  fecha: string;
+  tablas: Record<string, { filas: number; columnas: string[]; bytea: string[] }>;
+};
+
+export type Esquema = {
+  /** Tablas de la app (sin _migrations) en orden de llaves foráneas: padres primero. */
+  orden: string[];
+  columnas: Map<string, { nombre: string; tipo: string }[]>;
+  /** Tablas cuya columna id tiene secuencia (identity). */
+  conSecuencia: Set<string>;
+};
+
+export const qi = (id: string) => `"${id.replace(/"/g, '""')}"`;
+
+export async function esquema(): Promise<Esquema> {
+  const tablas = (await all<{ t: string }>(
+    "SELECT table_name t FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' AND table_name <> '_migrations' ORDER BY table_name",
+  )).map((r) => r.t);
+  const deps = new Map<string, Set<string>>();
+  for (const r of await all<{ hija: string; padre: string }>(
+    `SELECT tc.table_name hija, ccu.table_name padre
+     FROM information_schema.table_constraints tc
+     JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
+     WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = current_schema()`,
+  )) {
+    if (!deps.has(r.hija)) deps.set(r.hija, new Set());
+    deps.get(r.hija)!.add(r.padre);
+  }
+  const orden: string[] = [];
+  const visitando = new Set<string>();
+  const visitar = (t: string) => {
+    if (orden.includes(t)) return;
+    if (visitando.has(t)) throw new Error(`Ciclo de llaves foráneas en ${t}.`);
+    visitando.add(t);
+    for (const p of deps.get(t) ?? []) if (p !== t && tablas.includes(p)) visitar(p);
+    visitando.delete(t);
+    orden.push(t);
+  };
+  for (const t of tablas) visitar(t);
+
+  const columnas = new Map<string, { nombre: string; tipo: string }[]>();
+  for (const r of await all<{ t: string; c: string; tipo: string }>(
+    "SELECT table_name t, column_name c, data_type tipo FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY table_name, ordinal_position",
+  )) {
+    if (!tablas.includes(r.t)) continue;
+    if (!columnas.has(r.t)) columnas.set(r.t, []);
+    columnas.get(r.t)!.push({ nombre: r.c, tipo: r.tipo });
+  }
+  const conSecuencia = new Set<string>();
+  for (const t of tablas) {
+    if (!columnas.get(t)?.some((c) => c.nombre === "id")) continue;
+    const s = await all<{ s: string | null }>("SELECT pg_get_serial_sequence(?, 'id') s", qi(t));
+    if (s[0]?.s) conSecuencia.add(t);
+  }
+  return { orden, columnas, conSecuencia };
+}
 
 type Entrada = { nombre: string; datos: Buffer };
-
-export function archivos(dir: string, base = ""): Entrada[] {
-  const out: Entrada[] = [];
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (!base && NO_EXPORTAR.has(e.name)) continue;
-    const rel = base ? `${base}/${e.name}` : e.name;
-    const abs = path.join(dir, e.name);
-    if (e.isDirectory()) out.push(...archivos(abs, rel));
-    else if (e.isFile()) out.push({ nombre: `archivos/${rel}`, datos: fs.readFileSync(abs) });
-  }
-  return out;
-}
 
 /** Zip mínimo (deflate), suficiente para Finder, Windows y Excel. */
 export function zip(entradas: Entrada[]): Buffer {
@@ -82,6 +123,32 @@ export function zip(entradas: Entrada[]): Buffer {
   return Buffer.concat([...partes, dir, fin]);
 }
 
+/** Todas las tablas a un .zip (manifiesto.json + tablas/<tabla>.json). */
 export async function exportarTodo(): Promise<Buffer> {
-  throw new Error("Disponible pronto en la versión con Postgres.");
+  return tx(async () => {
+    // Una sola foto de la base aunque alguien escriba mientras tanto.
+    await all("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+    const e = await esquema();
+    const m: Manifiesto = { app: "prosp", formato: FORMATO, esquema: Math.max(...migrations.map((x) => x.id)), fecha: new Date().toISOString(), tablas: {} };
+    const entradas: Entrada[] = [];
+    for (const t of e.orden) {
+      const cols = e.columnas.get(t)!;
+      const bytea = cols.filter((c) => c.tipo === "bytea").map((c) => c.nombre);
+      const orden = e.conSecuencia.has(t) ? " ORDER BY id" : "";
+      const filtro = t === "kv" ? " WHERE x.key NOT LIKE ?" : "";
+      const filas = (await all<{ f: Record<string, unknown> }>(
+        `SELECT to_jsonb(x) f FROM ${qi(t)} x${filtro}${orden}`,
+        ...(filtro ? [ES_SECRETO] : []),
+      )).map((r) => r.f);
+      for (const f of filas) {
+        for (const c of bytea) {
+          const v = f[c];
+          if (typeof v === "string" && v.startsWith("\\x")) f[c] = Buffer.from(v.slice(2), "hex").toString("base64");
+        }
+      }
+      m.tablas[t] = { filas: filas.length, columnas: cols.map((c) => c.nombre), bytea };
+      entradas.push({ nombre: `tablas/${t}.json`, datos: Buffer.from(JSON.stringify(filas)) });
+    }
+    return zip([{ nombre: "manifiesto.json", datos: Buffer.from(JSON.stringify(m, null, 2)) }, ...entradas]);
+  });
 }

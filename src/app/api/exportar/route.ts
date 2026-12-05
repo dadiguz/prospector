@@ -1,7 +1,7 @@
 import { connection } from "next/server";
 import { exportarTodo } from "@/lib/exportar";
 
-/** Descarga todos los datos: CSV por tabla, copia de la base y archivos. Sin secretos. */
+/** Descarga todos los datos: un .zip con un JSON por tabla y un manifiesto. Sin secretos. */
 export async function GET() {
   await connection();
   const fecha = new Date().toISOString().slice(0, 10);
