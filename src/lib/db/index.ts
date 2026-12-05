@@ -23,12 +23,9 @@ function pool(): Pool {
   if (!estado.pool) {
     const url = process.env.DATABASE_URL;
     if (!url) throw new Error("Falta DATABASE_URL (Postgres).");
-    estado.pool = new Pool({ connectionString: url, max: Number(process.env.DB_POOL ?? 10) });
-    // Zona para datetime(..., 'localtime') de las funciones de compatibilidad.
+    // Zona para datetime(..., 'localtime') de las funciones de compatibilidad: va en el arranque de cada conexión.
     const zona = (process.env.TZ_APP ?? "America/Mexico_City").replace(/[^\w/+-]/g, "");
-    estado.pool.on("connect", (c) => {
-      c.query(`SET app.zona = '${zona}'`).catch(() => {});
-    });
+    estado.pool = new Pool({ connectionString: url, max: Number(process.env.DB_POOL ?? 10), options: `-c app.zona=${zona}` });
     // Una conexión inactiva que se cae no debe tumbar el proceso; la siguiente consulta abre otra.
     estado.pool.on("error", (e) => console.error("Postgres:", e.message));
   }
