@@ -7,7 +7,6 @@
 import path from "node:path";
 import { get } from "../src/lib/db";
 import { importHistory } from "../src/lib/importer";
-import { dbPath } from "../src/lib/paths";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -24,7 +23,7 @@ async function main() {
   if (!project) throw new Error("No hay proyecto. Importa primero el .md del proyecto desde la app (Inicio → Importar proyecto).");
   const s = await importHistory(project.id, dir, { reset });
 
-  console.log(`Base: ${dbPath()}`);
+  console.log("Base: Postgres (DATABASE_URL)");
   console.log(`Archivos de tandas: ${s.archivos} · fichas leídas: ${s.fichas} · organizaciones: ${s.organizaciones}`);
   console.log(`Correos enviados importados: ${s.enviados}`);
   console.log("Respuestas:", s.respuestas);

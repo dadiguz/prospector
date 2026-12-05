@@ -85,4 +85,4 @@ export async function tagsByProspect(ids: number[]): Promise<Map<number, Tag[]>>
 }
 
 /** Fragmento SQL para filtrar por etiqueta (columna de prospecto dada). */
-export const tagFilterSql = (col: string) => `(? IS NULL OR EXISTS (SELECT 1 FROM label_links ll WHERE ll.prospect_id = ${col} AND ll.label_id = ?))`;
+export const tagFilterSql = (col: string) => `(?::integer IS NULL OR EXISTS (SELECT 1 FROM label_links ll WHERE ll.prospect_id = ${col} AND ll.label_id = ?))`;

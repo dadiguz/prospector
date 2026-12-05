@@ -39,14 +39,14 @@ export async function projectDetail(projectId: number) {
     facts: await all<{ id: number; afirmacion: string; tipo: string; evidencia: string; verificado_en: string | null }>(
       "SELECT id, afirmacion, tipo, evidencia, verificado_en FROM product_facts WHERE project_id = ? ORDER BY tipo, id", projectId),
     hooks: await all<{ id: number; nombre: string; formula: string; multiplicador: number; redondeo: number; frase: string; supuestos_json: string; condicion: string }>(
-      "SELECT * FROM hooks WHERE project_id = ?", projectId),
+      "SELECT * FROM hooks WHERE project_id = ? ORDER BY id", projectId),
     segments: await all<{ id: number; nombre: string; definicion: string; consultas_json: string; prospectos: number; enviados: number; positivos: number; activos: number }>(`
       SELECT s.*,
         (SELECT COUNT(*) FROM prospects p WHERE p.segment_id = s.id) prospectos,
         (SELECT COUNT(*) FROM messages m JOIN prospects p ON p.id = m.prospect_id WHERE p.segment_id = s.id AND m.estado = 'enviado') enviados,
         (SELECT COUNT(*) FROM reply_events r JOIN messages m ON m.id = r.message_id JOIN prospects p ON p.id = m.prospect_id WHERE p.segment_id = s.id AND r.clasificacion IN ('interesado','acuse')) positivos,
         (SELECT COUNT(*) FROM jobs j WHERE j.project_id = s.project_id AND j.estado IN ('pendiente','en_curso','en_pausa')
-           AND json_extract(j.presupuesto_json, '$.segmentId') = s.id) activos
+           AND json_extract(j.presupuesto_json, '$.segmentId') = s.id::text) activos
       FROM segments s WHERE s.project_id = ? AND s.estado = 'activo' ORDER BY s.id`, projectId),
     disqualifiers: await all<{ regla: string; tipo: string; origen: string }>("SELECT regla, tipo, origen FROM disqualifiers WHERE project_id = ? ORDER BY tipo, id", projectId),
     weights: await currentWeights(projectId),
@@ -100,7 +100,7 @@ export async function listProspects(projectId: number, lista: string, soloPendie
   );
   const counts = await all<{ lista: string; total: number; pendientes: number }>(
     `SELECT lista, COUNT(*) total, SUM(estado IN ('investigado','en_espera','borrador')) pendientes FROM prospects p
-     WHERE project_id = ? AND ${tagFilterSql("p.id")} ${canalSql(canal)} GROUP BY lista`,
+     WHERE project_id = ? AND ${tagFilterSql("p.id")} ${canalSql(canal)} GROUP BY lista ORDER BY lista`,
     projectId, tag, tag,
   );
   // Cuántos de la lista actual se pueden contactar por cada canal (para los botones de filtro).
@@ -150,7 +150,7 @@ export async function listReplies(projectId: number, tag: number | null = null) 
      FROM reply_events r JOIN messages m ON m.id = r.message_id JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE p.project_id = ? AND ${tagFilterSql("p.id")} ORDER BY r.fecha DESC, r.id DESC`, projectId, tag, tag);
   const sinRespuesta = await all<{ message_id: number; nombre: string; tanda: string | null; para: string | null; seguimiento: string | null; canal: string; dias: number }>(
-    `SELECT m.id message_id, o.nombre, m.tanda, m.para, m.seguimiento, m.canal, CAST(julianday('now') - julianday(m.enviado_en) AS INTEGER) dias
+    `SELECT m.id message_id, o.nombre, m.tanda, m.para, m.seguimiento, m.canal, CAST(floor(julianday('now') - julianday(m.enviado_en)) AS INTEGER) dias
      FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE p.project_id = ? AND m.estado = 'enviado' AND m.direccion = 'salida'
        AND NOT EXISTS (SELECT 1 FROM reply_events r WHERE r.message_id = m.id) AND ${tagFilterSql("p.id")}
@@ -210,9 +210,9 @@ export async function directorio(): Promise<DirectorioFila[]> {
       GROUP BY lower(trim(c.valor))
       HAVING SUM(c.estado = 'reboto') = 0
     )
-    SELECT c.correo, o.id org_id, o.nombre negocio, o.ciudad, o.estado estado_mx,
-      (SELECT json_group_array(json_object('slug', pr.slug, 'nombre', pr.nombre, 'icono', json_extract(pr.config_json, '$.icono'), 'color', json_extract(pr.config_json, '$.color'),
-              'segmento', s.nombre, 'lista', p.lista, 'prospect_id', p.id))
+    SELECT * FROM (SELECT c.correo, o.id org_id, o.nombre negocio, o.ciudad, o.estado estado_mx,
+      (SELECT json_agg(json_build_object('slug', pr.slug, 'nombre', pr.nombre, 'icono', json_extract(pr.config_json, '$.icono'), 'color', json_extract(pr.config_json, '$.color'),
+              'segmento', s.nombre, 'lista', p.lista, 'prospect_id', p.id) ORDER BY p.id)::text
          FROM prospects p JOIN projects pr ON pr.id = p.project_id LEFT JOIN segments s ON s.id = p.segment_id
          WHERE p.organization_id = o.id) proyectos,
       (SELECT p.ficha_json FROM prospects p WHERE p.organization_id = o.id ORDER BY p.id DESC LIMIT 1) ficha_json,
@@ -225,7 +225,7 @@ export async function directorio(): Promise<DirectorioFila[]> {
     FROM c JOIN organizations o ON o.id = c.org_id
     -- Un rebote registrado en respuestas también lo saca, aunque el contacto no se haya marcado.
     WHERE NOT EXISTS (SELECT 1 FROM reply_events r JOIN messages m ON m.id = r.message_id WHERE lower(m.para) = c.correo AND r.clasificacion = 'rebote')
-    ORDER BY respondio DESC, enviados > 0 DESC, o.nombre COLLATE NOCASE`);
+    ) x ORDER BY respondio DESC, enviados > 0 DESC, lower(negocio), correo`);
   return filas.map((f) => ({
     correo: f.correo,
     negocio: f.negocio,

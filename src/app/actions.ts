@@ -242,9 +242,9 @@ const Indicacion = z.string().trim().max(500).optional();
 
 async function fichaDeVerdad(projectId: number) {
   return (await get<{ si: string; no: string; pend: string }>(
-    `SELECT group_concat(CASE WHEN tipo='si_afirmar' THEN '- ' || afirmacion END, char(10)) si,
-            group_concat(CASE WHEN tipo IN ('no_afirmar','no_mencionar') THEN '- ' || afirmacion END, char(10)) no,
-            group_concat(CASE WHEN tipo='pendiente' THEN '- ' || afirmacion END, char(10)) pend
+    `SELECT group_concat(CASE WHEN tipo='si_afirmar' THEN '- ' || afirmacion END, chr(10)) si,
+            group_concat(CASE WHEN tipo IN ('no_afirmar','no_mencionar') THEN '- ' || afirmacion END, chr(10)) no,
+            group_concat(CASE WHEN tipo='pendiente' THEN '- ' || afirmacion END, chr(10)) pend
      FROM product_facts WHERE project_id = ?`, projectId))!;
 }
 
@@ -388,7 +388,7 @@ export async function suggestFollowup(messageId: number, indicacion?: string): P
   const ind = Indicacion.safeParse(indicacion);
   if (!ind.success) return { error: "La indicación es demasiado larga." };
   const m = await get<{ project_id: number; nombre: string; asunto: string; cuerpo: string; seguimiento: string | null; dias: number; canal: string }>(
-    `SELECT p.project_id, o.nombre, m.asunto, m.cuerpo, m.seguimiento, m.canal, CAST(julianday('now') - julianday(m.enviado_en) AS INTEGER) dias
+    `SELECT p.project_id, o.nombre, m.asunto, m.cuerpo, m.seguimiento, m.canal, CAST(floor(julianday('now') - julianday(m.enviado_en)) AS INTEGER) dias
      FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE m.id = ? AND m.estado = 'enviado' AND m.direccion = 'salida'`, messageId);
   if (!m) return { error: "Correo no encontrado." };
@@ -910,7 +910,7 @@ export async function removeDraftVariables(projectId: number, messageIds?: numbe
   const rows = (await all<{ id: number; asunto: string; cuerpo: string; nombre: string; ficha_json: string }>(
     `SELECT m.id, m.asunto, m.cuerpo, o.nombre, p.ficha_json FROM messages m JOIN prospects p ON p.id = m.prospect_id
      JOIN organizations o ON o.id = p.organization_id
-     WHERE p.project_id = ? AND m.estado IN ('borrador','aprobado') AND (m.cuerpo LIKE '%{%}%' OR m.asunto LIKE '%{%}%')`,
+     WHERE p.project_id = ? AND m.estado IN ('borrador','aprobado') AND (m.cuerpo LIKE '%{%}%' OR m.asunto LIKE '%{%}%') ORDER BY m.id`,
     projectId,
   )).filter((r) => !messageIds || messageIds.includes(r.id));
   if (!rows.length) return { ok: true, message: "No hay borradores con variables." };

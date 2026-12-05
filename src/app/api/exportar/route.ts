@@ -5,7 +5,13 @@ import { exportarTodo } from "@/lib/exportar";
 export async function GET() {
   await connection();
   const fecha = new Date().toISOString().slice(0, 10);
-  return new Response(new Uint8Array(await exportarTodo()), {
+  let datos: Buffer;
+  try {
+    datos = await exportarTodo();
+  } catch (e) {
+    return new Response(e instanceof Error ? e.message : String(e), { status: 501, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  }
+  return new Response(new Uint8Array(datos), {
     headers: {
       "Content-Type": "application/zip",
       "Content-Disposition": `attachment; filename="prosp-${fecha}.zip"`,

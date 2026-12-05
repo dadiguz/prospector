@@ -9,7 +9,7 @@ import type { Profile } from "./profile";
 
 export async function validatorContext(projectId: number, ficha?: Record<string, unknown>): Promise<ValidatorContext> {
   const facts = await all<{ afirmacion: string; tipo: string; terminos_json: string }>(
-    "SELECT afirmacion, tipo, terminos_json FROM product_facts WHERE project_id = ?", projectId);
+    "SELECT afirmacion, tipo, terminos_json FROM product_facts WHERE project_id = ? ORDER BY id", projectId);
   const pick = (t: string) => facts.filter((f) => f.tipo === t).map((f) => ({ afirmacion: f.afirmacion, terminos: json<string[]>(f.terminos_json, []) }));
   const suposiciones = Object.values(ficha ?? {})
     .filter((v): v is string => typeof v === "string" && /SUPOSICI[ÓO]N/.test(v))
@@ -149,7 +149,7 @@ export async function contactBlocker(email: string, projectId: number, prospectI
   const prev = await get<{ nombre: string; tanda: string | null }>(
     `SELECT o.nombre, m.tanda FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE m.estado = 'enviado' AND m.direccion = 'salida' AND (lower(m.para) = ? ${isFreeMail(d) ? "" : "OR lower(m.para) LIKE ?"})
-       AND (? IS NULL OR m.prospect_id <> ?)
+       AND (?::integer IS NULL OR m.prospect_id <> ?)
      LIMIT 1`,
     ...(isFreeMail(d) ? [e] : [e, `%@${d}`]), prospectId ?? null, prospectId ?? null,
   );

@@ -82,7 +82,7 @@ async function projectContext(projectId: number, segmentId: number, pais = "Méx
   const p = (await get<{ nombre: string; propuesta_valor: string; config_json: string }>("SELECT nombre, propuesta_valor, config_json FROM projects WHERE id = ?", projectId))!;
   const seg = (await get<{ nombre: string; definicion: string; consultas_json: string }>("SELECT nombre, definicion, consultas_json FROM segments WHERE id = ?", segmentId))!;
   const weights: Weight[] = await currentWeights(projectId);
-  const dq = await all<{ regla: string; tipo: string }>("SELECT regla, tipo FROM disqualifiers WHERE project_id = ?", projectId);
+  const dq = await all<{ regla: string; tipo: string }>("SELECT regla, tipo FROM disqualifiers WHERE project_id = ? ORDER BY id", projectId);
   const terr = await get<{ excluidos_json: string; excepciones_json: string }>("SELECT excluidos_json, excepciones_json FROM territories WHERE project_id = ? ORDER BY id DESC LIMIT 1", projectId);
   const blocked = (await all<{ host: string }>("SELECT host FROM blocked_hosts")).map((b) => b.host);
   const cfg = json<Record<string, unknown>>(p.config_json, {});
@@ -357,7 +357,7 @@ async function stepDiscover(
   // Candidatos de esta búsqueda y de las otras que corren en el proyecto al mismo tiempo.
   const enEsta = (await all<{ e: string }>(
     `SELECT s.entrada_json e FROM job_steps s JOIN jobs j ON j.id = s.job_id
-     WHERE s.tipo = 'investigar' AND (s.job_id = ? OR (j.project_id = ? AND j.estado IN ('pendiente','en_curso','en_pausa')))`,
+     WHERE s.tipo = 'investigar' AND (s.job_id = ? OR (j.project_id = ? AND j.estado IN ('pendiente','en_curso','en_pausa'))) ORDER BY s.id`,
     jobId, projectId,
   )).map((r) => json<{ nombre?: string }>(r.e, {}).nombre ?? "");
   const conocidos = [

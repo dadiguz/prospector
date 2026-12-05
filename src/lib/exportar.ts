@@ -1,15 +1,10 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
-import { all, run } from "./db";
-import { dataDir } from "./paths";
 
 /**
- * "Exportar todo": un .zip con
- * - tablas/<tabla>.csv: cada tabla de la base, para abrir en Excel o Sheets;
- * - prospector.db: copia completa de la base, para restaurar Prosp en otra máquina;
- * - los archivos de la carpeta de datos (ajustes, perfil, marca, brochures).
+ * "Exportar todo": con Postgres vuelve en el paso 5 (respaldo con todas las tablas y archivos).
+ * Se conservan el zip y la lectura de la carpeta de datos para entonces.
  * Nunca incluye secretos (llavero, archivo cifrado, sal) ni los logs.
  */
 export const NO_EXPORTAR = new Set([
@@ -25,32 +20,7 @@ export const NO_EXPORTAR = new Set([
 
 type Entrada = { nombre: string; datos: Buffer };
 
-function celda(v: unknown): string {
-  if (v == null) return "";
-  const s = v instanceof Uint8Array ? Buffer.from(v).toString("base64") : String(v);
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
-async function tablaCsv(tabla: string): Promise<Buffer> {
-  const cols = (await all<{ name: string }>(`SELECT name FROM pragma_table_info(?)`, tabla)).map((c) => c.name);
-  const filas = await all<Record<string, unknown>>(`SELECT * FROM "${tabla.replace(/"/g, '""')}"`);
-  const lineas = [cols.map(celda).join(","), ...filas.map((f) => cols.map((c) => celda(f[c])).join(","))];
-  // BOM para que Excel lea los acentos como UTF-8.
-  return Buffer.from("﻿" + lineas.join("\r\n") + "\r\n", "utf8");
-}
-
-/** Copia consistente de la base aunque la app esté escribiendo (incluye lo que sigue en el WAL). */
-async function copiaBase(): Promise<Buffer> {
-  const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "prosp-export-")), "prospector.db");
-  try {
-    await run("VACUUM INTO ?", tmp);
-    return fs.readFileSync(tmp);
-  } finally {
-    fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
-  }
-}
-
-function archivos(dir: string, base = ""): Entrada[] {
+export function archivos(dir: string, base = ""): Entrada[] {
   const out: Entrada[] = [];
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (!base && NO_EXPORTAR.has(e.name)) continue;
@@ -63,7 +33,7 @@ function archivos(dir: string, base = ""): Entrada[] {
 }
 
 /** Zip mínimo (deflate), suficiente para Finder, Windows y Excel. */
-function zip(entradas: Entrada[]): Buffer {
+export function zip(entradas: Entrada[]): Buffer {
   const partes: Buffer[] = [];
   const central: Buffer[] = [];
   let offset = 0;
@@ -113,14 +83,5 @@ function zip(entradas: Entrada[]): Buffer {
 }
 
 export async function exportarTodo(): Promise<Buffer> {
-  const tablas = (await all<{ name: string }>(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> '_migrations' ORDER BY name",
-  )).map((t) => t.name);
-  const csvs: Entrada[] = [];
-  for (const t of tablas) csvs.push({ nombre: `tablas/${t}.csv`, datos: await tablaCsv(t) });
-  return zip([
-    ...csvs,
-    { nombre: "prospector.db", datos: await copiaBase() },
-    ...archivos(dataDir()),
-  ]);
+  throw new Error("Disponible pronto en la versión con Postgres.");
 }

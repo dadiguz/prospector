@@ -51,7 +51,7 @@ export async function contextoPantalla(projectId: number, seccion: Seccion, filt
   const conError = b.filter((d) => count(json<Issue[]>(d.validacion_json, []), "error") > 0).length;
   const conAviso = b.filter((d) => count(json<Issue[]>(d.validacion_json, []), "aviso") > 0).length;
   lineas.push(`Borradores: ${b.length} (${conError} con errores que bloquean, ${conAviso} con avisos).`);
-  const pros = await all<{ lista: string; n: number }>("SELECT lista, COUNT(*) n FROM prospects WHERE project_id = ? GROUP BY lista", projectId);
+  const pros = await all<{ lista: string; n: number }>("SELECT lista, COUNT(*) n FROM prospects WHERE project_id = ? GROUP BY lista ORDER BY lista", projectId);
   lineas.push(`Prospectos por lista: ${pros.map((r) => `${r.lista} ${r.n}`).join(", ") || "ninguno"}.`);
   return lineas.join("\n");
 }
@@ -96,10 +96,10 @@ export async function runAssistant(opts: {
       aviso: () => "Leyendo el proyecto",
       run: async () => {
         const p = await get<Record<string, unknown>>("SELECT nombre, idea, propuesta_valor, voz, metrica_principal, conversion FROM projects WHERE id = ?", projectId);
-        const facts = await all("SELECT tipo, afirmacion FROM product_facts WHERE project_id = ?", projectId);
-        const hooks = await all("SELECT nombre, frase, condicion FROM hooks WHERE project_id = ?", projectId);
-        const templates = await all("SELECT id, clave, canal, asunto, cuerpo, version FROM templates WHERE project_id = ? AND estado = 'activa'", projectId);
-        const segs = await all("SELECT id, nombre, definicion FROM segments WHERE project_id = ? AND estado = 'activo'", projectId);
+        const facts = await all("SELECT tipo, afirmacion FROM product_facts WHERE project_id = ? ORDER BY id", projectId);
+        const hooks = await all("SELECT nombre, frase, condicion FROM hooks WHERE project_id = ? ORDER BY id", projectId);
+        const templates = await all("SELECT id, clave, canal, asunto, cuerpo, version FROM templates WHERE project_id = ? AND estado = 'activa' ORDER BY id", projectId);
+        const segs = await all("SELECT id, nombre, definicion FROM segments WHERE project_id = ? AND estado = 'activo' ORDER BY id", projectId);
         return JSON.stringify({ proyecto: p, ficha_de_verdad: facts, ganchos: hooks, plantillas: templates, segmentos: segs });
       },
     },
@@ -153,7 +153,7 @@ export async function runAssistant(opts: {
              EXISTS (SELECT 1 FROM contacts c WHERE c.organization_id = o.id AND c.canal = 'correo' AND c.estado = 'valido') correo,
              EXISTS (SELECT 1 FROM contacts c WHERE c.organization_id = o.id AND c.canal = 'whatsapp') whatsapp
            FROM prospects p JOIN organizations o ON o.id = p.organization_id
-           WHERE p.project_id = ? AND (? IS NULL OR p.lista = ?) ${i.sin_borrador ? "AND p.estado IN ('investigado','en_espera')" : ""}
+           WHERE p.project_id = ? AND (?::text IS NULL OR p.lista = ?) ${i.sin_borrador ? "AND p.estado IN ('investigado','en_espera')" : ""}
            ORDER BY p.score DESC, p.id DESC`,
           projectId, i.lista ?? null, i.lista ?? null,
         );
@@ -255,7 +255,7 @@ export async function runAssistant(opts: {
         }
         if (i.en !== "borradores") {
           let n = 0;
-          for (const t of await all<{ id: number; clave: string; asunto: string; cuerpo: string }>("SELECT id, clave, asunto, cuerpo FROM templates WHERE project_id = ? AND estado = 'activa'", projectId)) {
+          for (const t of await all<{ id: number; clave: string; asunto: string; cuerpo: string }>("SELECT id, clave, asunto, cuerpo FROM templates WHERE project_id = ? AND estado = 'activa' ORDER BY id", projectId)) {
             const prev = propuestas.get(`t${t.id}`);
             const base = prev?.tipo === "editar_plantilla" ? prev : t;
             if (!base.asunto.includes(i.buscar) && !base.cuerpo.includes(i.buscar)) continue;
@@ -297,7 +297,7 @@ export async function runAssistant(opts: {
         const i = z.object({ prospect_ids: Ids.min(1), sin_variables: z.boolean().optional(), motivo: z.string() }).parse(input);
         const ok = await all<{ id: number; nombre: string }>(
           `SELECT p.id, o.nombre FROM prospects p JOIN organizations o ON o.id = p.organization_id
-           WHERE p.project_id = ? AND p.id IN (${i.prospect_ids.map(() => "?").join(",")}) AND p.estado IN ('investigado','en_espera') AND p.lista <> 'descartado'`,
+           WHERE p.project_id = ? AND p.id IN (${i.prospect_ids.map(() => "?").join(",")}) AND p.estado IN ('investigado','en_espera') AND p.lista <> 'descartado' ORDER BY p.id`,
           projectId, ...i.prospect_ids);
         if (!ok.length) return "Ninguno de esos prospectos puede recibir borrador (ya tienen, ya fueron contactados o están descartados).";
         propuestas.set("crear", { key: "crear", tipo: "crear_borradores", prospectIds: ok.map((r) => r.id), nombres: ok.map((r) => r.nombre), sinVariables: i.sin_variables ?? true, motivo: i.motivo });
@@ -325,7 +325,7 @@ export async function runAssistant(opts: {
       run: async (input) => {
         const i = z.object({ prospect_ids: Ids.min(1), etiqueta: z.string().min(1).max(40), motivo: z.string() }).parse(input);
         const ok = await all<{ id: number; nombre: string }>(
-          `SELECT p.id, o.nombre FROM prospects p JOIN organizations o ON o.id = p.organization_id WHERE p.project_id = ? AND p.id IN (${i.prospect_ids.map(() => "?").join(",")})`,
+          `SELECT p.id, o.nombre FROM prospects p JOIN organizations o ON o.id = p.organization_id WHERE p.project_id = ? AND p.id IN (${i.prospect_ids.map(() => "?").join(",")}) ORDER BY p.id`,
           projectId, ...i.prospect_ids);
         propuestas.set(`tag:${i.etiqueta}`, { key: `tag:${i.etiqueta}`, tipo: "etiquetar", prospectIds: ok.map((r) => r.id), nombres: ok.map((r) => r.nombre), etiqueta: i.etiqueta, motivo: i.motivo });
         return `Propuesta registrada para ${ok.length} prospecto(s).`;

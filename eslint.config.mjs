@@ -27,6 +27,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Borradores locales (no van al repositorio).
+    "private/**",
   ]),
 ]);
 

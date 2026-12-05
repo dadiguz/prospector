@@ -88,7 +88,7 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
   const ids = rows.map((r) => r.id);
   const evidence = ids.length
     ? await all<{ prospect_id: number; url: string; que_demuestra: string; cita: string | null; tipo: string }>(
-        `SELECT prospect_id, url, que_demuestra, cita, tipo FROM evidence WHERE prospect_id IN (${ids.map(() => "?").join(",")})`, ...ids)
+        `SELECT prospect_id, url, que_demuestra, cita, tipo FROM evidence WHERE prospect_id IN (${ids.map(() => "?").join(",")}) ORDER BY id`, ...ids)
     : [];
 
   return (

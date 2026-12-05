@@ -95,7 +95,7 @@ export async function generarBrochure(replyId: number, indicacion?: string): Pro
   if (!r) throw new Error("Respuesta no encontrada.");
   const ficha = json<Record<string, unknown>>(r.ficha_json, {});
   const proyecto = (await get<{ nombre: string; propuesta_valor: string }>("SELECT nombre, propuesta_valor FROM projects WHERE id = ?", r.project_id))!;
-  const facts = await all<{ tipo: string; afirmacion: string }>("SELECT tipo, afirmacion FROM product_facts WHERE project_id = ?", r.project_id);
+  const facts = await all<{ tipo: string; afirmacion: string }>("SELECT tipo, afirmacion FROM product_facts WHERE project_id = ? ORDER BY id", r.project_id);
   const perfil = await readProfile();
 
   const sitio = String(ficha.sitio_web ?? "");

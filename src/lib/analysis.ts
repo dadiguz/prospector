@@ -33,7 +33,7 @@ export async function responseAnalysis(projectId: number) {
     `SELECT m.id, m.tanda, m.enviado_en, m.con_enlaces, p.atributos_json,
        (SELECT r.clasificacion FROM reply_events r WHERE r.message_id = m.id ORDER BY
           CASE r.clasificacion WHEN 'interesado' THEN 0 WHEN 'acuse' THEN 1 WHEN 'rebote' THEN 2 ELSE 3 END LIMIT 1) clasif,
-       CAST(julianday('now') - julianday(m.enviado_en) AS INTEGER) dias
+       CAST(floor(julianday('now') - julianday(m.enviado_en)) AS INTEGER) dias
      FROM messages m JOIN prospects p ON p.id = m.prospect_id
      WHERE p.project_id = ? AND m.estado = 'enviado' AND m.direccion = 'salida'
      ORDER BY m.enviado_en, m.id`,

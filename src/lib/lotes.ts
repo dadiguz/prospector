@@ -110,7 +110,7 @@ export async function cambiarLote(id: number, indicacion: string): Promise<{ cam
   const filas = await all<{ id: number; asunto: string; cuerpo: string; project_id: number; ficha_json: string; nombre: string }>(
     `SELECT m.id, m.asunto, m.cuerpo, p.project_id, p.ficha_json, o.nombre
      FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
-     WHERE m.lote_id = ? AND m.estado IN ('borrador','aprobado')`,
+     WHERE m.lote_id = ? AND m.estado IN ('borrador','aprobado') ORDER BY m.id`,
     id,
   );
   let cambiados = 0;

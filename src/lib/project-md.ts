@@ -319,7 +319,7 @@ export async function importProject(d: ProjectDoc): Promise<{ id: number; nuevo:
 
     // Pesos: nueva versión solo si cambiaron (quedan registrados como versión del algoritmo).
     const actuales = await all<{ clave: string; peso: number; descripcion: string }>(
-      "SELECT clave, peso, descripcion FROM icp_attributes WHERE project_id = ? AND version = (SELECT MAX(version) FROM icp_attributes WHERE project_id = ?)", id, id);
+      "SELECT clave, peso, descripcion FROM icp_attributes WHERE project_id = ? AND version = (SELECT MAX(version) FROM icp_attributes WHERE project_id = ?) ORDER BY id", id, id);
     const firma = (xs: { clave: string; peso: number; descripcion: string }[]) => JSON.stringify([...xs].sort((a, b) => a.clave.localeCompare(b.clave)).map((x) => [x.clave, x.peso, x.descripcion]));
     if (firma(actuales) !== firma(d.pesos)) {
       const v = ((await get<{ v: number | null }>("SELECT MAX(version) v FROM icp_attributes WHERE project_id = ?", id))?.v ?? 0) + 1;
@@ -361,7 +361,7 @@ export async function importProject(d: ProjectDoc): Promise<{ id: number; nuevo:
           id, s.nombre, s.definicion, JSON.stringify(s.consultas), hookId, tplId));
       }
     }
-    for (const s of await all<{ id: number }>("SELECT id FROM segments WHERE project_id = ?", id)) if (!vivos.has(s.id)) await run("UPDATE segments SET estado = 'archivado' WHERE id = ?", s.id);
+    for (const s of await all<{ id: number }>("SELECT id FROM segments WHERE project_id = ? ORDER BY id", id)) if (!vivos.has(s.id)) await run("UPDATE segments SET estado = 'archivado' WHERE id = ?", s.id);
 
     for (const h of d.noInsistir) await run("INSERT OR IGNORE INTO blocked_hosts (host, motivo) VALUES (?, 'Indicado en el proyecto')", h);
     await run("INSERT OR IGNORE INTO labels (project_id, nombre, tipo) VALUES (?, ?, 'sistema')", id, d.gmailEtiqueta);
