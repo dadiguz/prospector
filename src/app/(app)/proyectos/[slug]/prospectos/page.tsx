@@ -17,6 +17,10 @@ import { SeenTracker } from "@/components/seen-tracker";
 import { Info } from "@/components/info";
 import { SearchBox } from "@/components/search-box";
 import { coincide } from "@/lib/text";
+import { Avatar } from "@/components/avatar";
+import { PersonaFilter } from "@/components/persona-filter";
+import { equipo as leerEquipo } from "@/lib/autoria";
+import { getActor } from "@/lib/auth/actor";
 
 const LISTAS = [
   { key: "todos", label: "Todos" },
@@ -55,13 +59,17 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
   const tagId = tags.some((t) => String(t.id) === sp.tag) ? Number(sp.tag) : null;
   const todos = sp.todos === "1";
   const canal: Canal | null = sp.canal === "correo" || sp.canal === "whatsapp" ? sp.canal : null;
+  const [actor, equipo] = await Promise.all([getActor(), leerEquipo()]);
+  const yo = actor?.id ?? 0;
+  const porId = new Map(equipo.map((p) => [p.id, p]));
+  const persona = equipo.some((p) => String(p.id) === sp.de) ? Number(sp.de) : null;
   let lista = LISTAS.some((l) => l.key === sp.lista) ? (sp.lista as string) : "todos";
   if (!sp.lista && tagId) {
     // Desde "Ver resultados": abrir la primera lista con prospectos de esa búsqueda.
-    const { counts: c0 } = await listProspects(project.id, "todos", false, tagId, canal);
+    const { counts: c0 } = await listProspects(project.id, "todos", false, tagId, canal, persona);
     lista = c0.some((x) => x.lista !== "descartado" && x.total > 0) ? "todos" : "descartado";
   }
-  const { rows: todas, counts, canales } = await listProspects(project.id, lista, !todos && lista !== "descartado", tagId, canal);
+  const { rows: todas, counts, canales } = await listProspects(project.id, lista, !todos && lista !== "descartado", tagId, canal, persona);
   const q = typeof sp.q === "string" ? sp.q : "";
   const rows = q
     ? todas.filter((r) => {
@@ -72,7 +80,7 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
   const tagMap = await tagsByProspect(rows.map((r) => r.id));
   const desde = await lastSeen(project.id, "prospectos");
   const nuevos = rows.filter((r) => esNuevo(r.creado_en, desde)).length;
-  const qs = (o: { lista?: string; todos?: boolean; tag?: number | null; canal?: Canal | null }) => {
+  const qs = (o: { lista?: string; todos?: boolean; tag?: number | null; canal?: Canal | null; de?: number | null }) => {
     const p = new URLSearchParams();
     p.set("lista", o.lista ?? lista);
     if (o.todos ?? todos) p.set("todos", "1");
@@ -80,6 +88,8 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
     if (t) p.set("tag", String(t));
     const c = o.canal === undefined ? canal : o.canal;
     if (c) p.set("canal", c);
+    const de = o.de === undefined ? persona : o.de;
+    if (de) p.set("de", String(de));
     if (q) p.set("q", q);
     return `?${p}`;
   };
@@ -118,6 +128,7 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
           <b className="font-medium text-ink">Sin correo:</b> solo WhatsApp o Instagram. <b className="font-medium text-ink">Todos:</b> las tres juntas, sin descartados. El número cuenta los que faltan por revisar.
         </Info>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <PersonaFilter equipo={equipo} yo={yo} activo={persona} hrefFor={(id) => qs({ de: id })} />
           {([
             ["correo", "Con correo", <MailIcon key="m" size={14} />, canales.correo],
             ["whatsapp", "Con WhatsApp", <WhatsAppIcon key="w" size={14} />, canales.whatsapp],
@@ -131,7 +142,7 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
               {icon} <span className="text-ink-3">{n}</span>
             </Link>
           ))}
-          <TagFilter tags={tags} active={tagId} hrefFor={(id) => (id ? `?tag=${id}&todos=1${canal ? `&canal=${canal}` : ""}` : qs({ tag: null }))} />
+          <TagFilter tags={tags} active={tagId} hrefFor={(id) => (id ? `?tag=${id}&todos=1${canal ? `&canal=${canal}` : ""}${persona ? `&de=${persona}` : ""}` : qs({ tag: null }))} />
           {lista !== "descartado" && (
             <Link href={qs({ todos: !todos })} className="ml-1 text-xs text-ink-3 underline-offset-4 hover:text-ink hover:underline">
               {todos ? "Solo por revisar" : "Ver todos"}
@@ -142,11 +153,11 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
 
       {rows.length === 0 ? (
         <Empty>
-          {q ? `Nada coincide con «${q}» en esta lista.` : todos || lista === "descartado" ? "No hay prospectos en esta lista." : "Nada por revisar aquí. Busca prospectos desde Resumen."}
+          {q ? `Nada coincide con «${q}» en esta lista.` : persona ? "Nada aquí." : todos || lista === "descartado" ? "No hay prospectos en esta lista." : "Nada por revisar aquí. Busca prospectos desde Resumen."}
         </Empty>
       ) : (
         // Al cambiar de lista o filtro se vuelve a montar: la selección y los avisos empiezan de cero.
-        <Fragment key={`${lista}|${tagId ?? ""}|${canal ?? ""}|${todos ? 1 : 0}|${q}`}>
+        <Fragment key={`${lista}|${tagId ?? ""}|${canal ?? ""}|${persona ?? ""}|${todos ? 1 : 0}|${q}`}>
         <BulkBar projectId={project.id} slug={project.slug} tagId={tagId} total={rows.length} />
         <ul className="card divide-y divide-line">
           {rows.map((r) => {
@@ -185,6 +196,7 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
                       {r.whatsapp && <span title={`WhatsApp: ${r.whatsapp}`}><WhatsAppIcon /></span>}
                       {r.instagram && <span title={`Instagram: ${r.instagram}`}><InstagramIcon /></span>}
                     </span>
+                    <Avatar persona={r.creado_por ? porId.get(r.creado_por) : null} size={18} titulo="Encontrado por" />
                     {lista === "todos" && <span className="w-16 shrink-0 text-right text-xs text-ink-3">{LISTAS.find((l) => l.key === r.lista)?.label ?? ""}</span>}
                     <Badge tone={est.tone}>{est.label}</Badge>
                   </summary>
@@ -196,6 +208,15 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
                       return (
                         <>
                           <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-[9rem_1fr]">
+                            {([["Encontrado por", r.creado_por], ["Enviado por", r.enviado_por]] as const).map(([label, uid]) => {
+                              const quien = uid ? porId.get(uid) : null;
+                              return quien ? (
+                                <div key={label} className="contents">
+                                  <dt className="text-ink-2">{label}</dt>
+                                  <dd className="flex items-center gap-1.5"><Avatar persona={quien} size={18} />{quien.nombre}</dd>
+                                </div>
+                              ) : null;
+                            })}
                             {r.correo && (
                               <>
                                 <dt className="text-ink-2">Correo</dt>

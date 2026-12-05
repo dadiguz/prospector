@@ -105,7 +105,7 @@ export async function POST(req: Request) {
           sinProyecto.length ? agruparIdeas(sinProyecto, empresa, proyectos).catch(() => []) : Promise.resolve([]),
           b.data.titulo || tituloSugerido(texto.slice(0, 4000), archivos),
         ]);
-        const id = await guardarCarga(titulo, archivos, { registros, ideas, asignado: Object.fromEntries(registros.map((r) => [r.correo, r.proyecto])), agregados: [], segmentos: {} });
+        const id = await guardarCarga(titulo, archivos, { registros, ideas, asignado: Object.fromEntries(registros.map((r) => [r.correo, r.proyecto])), agregados: [], segmentos: {} }, sesion.actor.id);
         send({ tipo: "guardado", id });
       } catch (e) {
         send({ tipo: "error", error: e instanceof Error ? e.message : String(e) });

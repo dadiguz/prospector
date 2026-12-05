@@ -7,6 +7,9 @@ export const DOMINIO = (process.env.ALLOWED_EMAIL_DOMAIN || "dallio.io").toLower
 
 const providers: Provider[] = [
   Google({
+    // Darío (y quien migre datos) ya tiene fila en users antes de entrar: se enlaza por correo.
+    // Seguro aquí: solo entran correos verificados del dominio (callback signIn).
+    allowDangerousEmailAccountLinking: true,
     authorization: { params: { hd: DOMINIO, prompt: "select_account" } },
   }),
 ];

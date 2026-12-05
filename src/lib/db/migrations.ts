@@ -4,6 +4,24 @@
  * La 1 crea funciones con nombre y comportamiento de SQLite (datetime, json_extract, group_concat…)
  * para que el SQL de la app corra igual. String.raw: las barras invertidas del SQL se quedan tal cual.
  */
+/**
+ * Lo creado antes de que hubiera usuarios es de quien tiene el perfil (kv "perfil"): se crea su fila en
+ * users si falta (Auth.js la encuentra por correo cuando entra con Google) y se le asigna lo que no tiene autor.
+ * Lo usa la migración 4 y asignarHistorico() (migrar-a-postgres, importar respaldos viejos). Sentencias separadas por ";\n".
+ */
+const DUENO = `(SELECT u.id FROM users u JOIN kv ON kv.key = 'perfil' AND u.email = lower(trim(kv.value::json->>'correo')))`;
+export const ASIGNAR_HISTORICO = [
+  `INSERT INTO users (name, email)
+   SELECT COALESCE(NULLIF(trim(value::json->>'nombre'), ''), split_part(value::json->>'correo', '@', 1)), lower(trim(value::json->>'correo'))
+   FROM kv WHERE key = 'perfil' AND position('@' in COALESCE(value::json->>'correo', '')) > 1
+   ON CONFLICT (email) DO NOTHING`,
+  ...["search_runs", "jobs", "prospects", "reply_events", "followups", "lotes", "cargas", "labels", "messages"].map(
+    (t) => `UPDATE ${t} SET creado_por = ${DUENO} WHERE creado_por IS NULL`,
+  ),
+  `UPDATE messages SET enviado_por = ${DUENO} WHERE enviado_por IS NULL AND estado = 'enviado' AND direccion = 'salida'`,
+  `UPDATE audit_log SET usuario_id = ${DUENO} WHERE usuario_id IS NULL`,
+].join(";\n");
+
 export const migrations: { id: number; name: string; sql: string }[] = [
   {
     id: 1,
@@ -443,6 +461,33 @@ CREATE TABLE verification_token (
   token TEXT NOT NULL,
   PRIMARY KEY (identifier, token)
 );
+`,
+  },
+  {
+    // Autoría: quién creó cada cosa (personas o agentes). Lo histórico es de quien tiene el perfil.
+    id: 4,
+    name: "autoria",
+    sql: String.raw`
+ALTER TABLE users ADD COLUMN tipo TEXT NOT NULL DEFAULT 'humano' CHECK (tipo IN ('humano','agente'));
+ALTER TABLE search_runs ADD COLUMN creado_por INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE jobs ADD COLUMN creado_por INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE prospects ADD COLUMN creado_por INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE reply_events ADD COLUMN creado_por INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE followups ADD COLUMN creado_por INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE lotes ADD COLUMN creado_por INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE cargas ADD COLUMN creado_por INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE labels ADD COLUMN creado_por INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE messages ADD COLUMN creado_por INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE messages ADD COLUMN enviado_por INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE audit_log ADD COLUMN usuario_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX prospects_creado_por ON prospects(creado_por);
+CREATE INDEX messages_creado_por ON messages(creado_por);
+CREATE INDEX messages_enviado_por ON messages(enviado_por);
+CREATE INDEX reply_events_creado_por ON reply_events(creado_por);
+CREATE INDEX followups_creado_por ON followups(creado_por);
+CREATE INDEX search_runs_creado_por ON search_runs(creado_por);
+CREATE INDEX jobs_creado_por ON jobs(creado_por);
+${ASIGNAR_HISTORICO}
 `,
   },
 ];

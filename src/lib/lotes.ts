@@ -28,11 +28,11 @@ export async function lotesDelProyecto(projectId: number): Promise<Lote[]> {
 }
 
 /** Arma una tanda con los borradores elegidos (solo los que siguen sin tanda). */
-export async function armarLote(projectId: number, ids: number[]): Promise<{ id: number; nombre: string; n: number }> {
+export async function armarLote(projectId: number, ids: number[], creadoPor: number | null = null): Promise<{ id: number; nombre: string; n: number }> {
   return await tx(async () => {
     const n = (await get<{ c: number }>("SELECT COUNT(*) c FROM lotes WHERE project_id = ?", projectId))!.c + 1;
     const nombre = `Tanda ${n}`;
-    const id = await insert("INSERT INTO lotes (project_id, nombre) VALUES (?, ?)", projectId, nombre);
+    const id = await insert("INSERT INTO lotes (project_id, nombre, creado_por) VALUES (?, ?, ?)", projectId, nombre, creadoPor);
     let movidos = 0;
     for (const m of ids) {
       movidos += Number(

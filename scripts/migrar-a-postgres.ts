@@ -165,6 +165,11 @@ async function main() {
     console.log(`kv ${clave}: ${estaba ? "ya estaba en la base" : v != null ? `importado de ${rel}` : "no hay"}`);
   }
   await importarArchivosViejos();
+  // Autoría: lo copiado es de quien tiene el perfil (se crea su usuario; Google lo encuentra por correo al entrar).
+  const { asignarHistorico } = await import("../src/lib/autoria");
+  await asignarHistorico();
+  const dueno = await db.get<{ email: string }>("SELECT u.email FROM users u JOIN kv ON kv.key = 'perfil' AND u.email = lower(trim(kv.value::json->>'correo'))");
+  console.log(`autoría: ${dueno ? `lo histórico quedó a nombre de ${dueno.email}` : "sin perfil; nada asignado"}`);
   const archivos = await db.all<{ carpeta: string; n: number }>("SELECT carpeta, COUNT(*) n FROM archivos GROUP BY carpeta ORDER BY carpeta");
   console.log(`archivos: ${archivos.length ? archivos.map((a) => `${a.carpeta} (${a.n})`).join(", ") : "ninguno"}`);
 

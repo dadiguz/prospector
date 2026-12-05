@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { cancelJob } from "@/app/actions";
 import { TagChip } from "./ui";
+import { Avatar, type AvatarPersona } from "./avatar";
 import { toast } from "./toaster";
 import { Minus } from "lucide-react";
 
@@ -12,7 +13,7 @@ type Busqueda = {
   id: number; estado: string; mensaje: string | null; proyecto: string; slug: string;
   tag: { id: number; nombre: string; color: string } | null;
   pasos: number; hechos: number; costo: number; tope: number | null; encontrados: number;
-  paso: string | null; ultima: string | null;
+  paso: string | null; ultima: string | null; autor: AvatarPersona | null;
 };
 
 const ESTADO: Record<string, { label: string; cls: string }> = {
@@ -117,7 +118,10 @@ export function RunningPanel() {
             <li key={b.id} className="space-y-1.5 px-4 py-3 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className={`rounded-full px-2 py-0.5 font-medium ${e.cls}`}>{e.label}</span>
-                <span className="truncate text-ink-3">{b.proyecto}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-ink-3">{b.proyecto}</span>
+                  <Avatar persona={b.autor} size={16} />
+                </span>
               </div>
               {b.tag && <TagChip nombre={b.tag.nombre} color={b.tag.color} />}
               {ACTIVA.has(b.estado) ? (

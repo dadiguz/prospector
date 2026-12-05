@@ -12,6 +12,7 @@ import { SearchBox } from "@/components/search-box";
 import { coincide } from "@/lib/text";
 import { gmailStatus } from "@/lib/gmail/oauth";
 import { lotesDelProyecto } from "@/lib/lotes";
+import { equipoPorId } from "@/lib/autoria";
 
 async function BorradoresContent({ params, searchParams }: PageProps<"/proyectos/[slug]/borradores">) {
   const { slug } = await params;
@@ -27,6 +28,7 @@ async function BorradoresContent({ params, searchParams }: PageProps<"/proyectos
   const desde = await lastSeen(project.id, "borradores");
   const profile = await readProfile();
   const gmail = await gmailStatus();
+  const equipo = await equipoPorId();
   const cfg = json<{ gmail?: { etiqueta?: string } }>(project.config_json, {});
 
   return (
@@ -60,6 +62,7 @@ async function BorradoresContent({ params, searchParams }: PageProps<"/proyectos
               tags: tagMap.get(d.prospect_id) ?? [],
               nuevo: esNuevo(d.creado_en, desde),
               loteId: d.lote_id,
+              autor: (d.creado_por && equipo.get(d.creado_por)) || null,
             };
           })}
           lotes={await lotesDelProyecto(project.id)}

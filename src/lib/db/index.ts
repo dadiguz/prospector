@@ -221,8 +221,12 @@ export async function cerrarDb() {
   estado.listo = undefined;
 }
 
-export async function audit(quien: string, que: string, detalle = "") {
-  await run("INSERT INTO audit_log (quien, que, detalle) VALUES (?, ?, ?)", quien, que, detalle);
+/** Quién hace algo: una persona o agente (id de users + correo) o un texto ("owner", "asistente", un correo). */
+export type Quien = string | { id: number; correo: string };
+
+export async function audit(quien: Quien, que: string, detalle = "") {
+  const [texto, id] = typeof quien === "string" ? [quien, null] : [quien.correo, quien.id];
+  await run("INSERT INTO audit_log (quien, que, detalle, usuario_id) VALUES (?, ?, ?, ?)", texto, que, detalle, id);
 }
 
 export const json = <T>(s: string | null | undefined, fallback: T): T => {

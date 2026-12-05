@@ -7,7 +7,7 @@ import { getActor } from "@/lib/auth/actor";
 
 async function SidebarData() {
   const [projects, actor] = await Promise.all([sidebarProjects(), getActor()]);
-  const usuario = actor ? { nombre: actor.nombre, correo: actor.correo, avatar: actor.avatar } : null;
+  const usuario = actor ? { id: actor.id, nombre: actor.nombre, correo: actor.correo, avatar: actor.avatar } : null;
   return <Sidebar projects={projects} usuario={usuario} />;
 }
 

@@ -3,6 +3,7 @@ import { all, get, json } from "./db";
 import { currentWeights } from "./project-md";
 import { syncRunTags, tagFilterSql } from "./tags";
 import { backfillChannels } from "./channels";
+import { personaParams, personaSql } from "./autoria";
 import type { ScoreLine } from "./scoring";
 import type { Issue } from "./validator";
 
@@ -52,8 +53,8 @@ export async function projectDetail(projectId: number) {
     weights: await currentWeights(projectId),
     territory: await get<{ excluidos_json: string; excepciones_json: string; motivo: string; vigente_desde: string }>(
       "SELECT * FROM territories WHERE project_id = ? ORDER BY id DESC LIMIT 1", projectId),
-    jobs: await all<{ id: number; estado: string; mensaje: string | null; creado_en: string; reanudar_despues: string | null; etiqueta: string; pasos: number; hechos: number; costo: number; a: number; actividad_json: string; tag_id: number | null; tag_color: string | null; tag_nombre: string | null; encontrados: number }>(`
-      SELECT j.id, j.estado, j.mensaje, j.creado_en, j.reanudar_despues, r.etiqueta, j.actividad_json,
+    jobs: await all<{ id: number; estado: string; mensaje: string | null; creado_en: string; reanudar_despues: string | null; etiqueta: string; pasos: number; hechos: number; costo: number; a: number; actividad_json: string; tag_id: number | null; tag_color: string | null; tag_nombre: string | null; encontrados: number; creado_por: number | null }>(`
+      SELECT j.id, j.estado, j.mensaje, j.creado_en, j.reanudar_despues, r.etiqueta, j.actividad_json, j.creado_por,
         (SELECT l.id FROM labels l WHERE l.search_run_id = j.search_run_id) tag_id,
         (SELECT l.color FROM labels l WHERE l.search_run_id = j.search_run_id) tag_color,
         (SELECT l.nombre FROM labels l WHERE l.search_run_id = j.search_run_id) tag_nombre,
@@ -71,6 +72,7 @@ export type ProspectRow = {
   id: number; nombre: string; ciudad: string | null; estado_mx: string | null; lista: string; estado: string;
   score: number | null; score_detalle_json: string; ficha_json: string; motivo_descarte: string | null;
   no_contactar_antes_de: string | null; creado_en: string; correo: string | null; whatsapp: string | null; tiene_borrador: number; etiqueta: string | null;
+  creado_por: number | null; enviado_por: number | null;
 };
 
 export type Canal = "correo" | "whatsapp";
@@ -78,7 +80,8 @@ const HAS_CORREO = "EXISTS (SELECT 1 FROM contacts c WHERE c.organization_id = p
 const HAS_WA = "EXISTS (SELECT 1 FROM contacts c WHERE c.organization_id = p.organization_id AND c.canal = 'whatsapp')";
 const canalSql = (canal: Canal | null) => (canal === "correo" ? `AND ${HAS_CORREO}` : canal === "whatsapp" ? `AND ${HAS_WA}` : "");
 
-export async function listProspects(projectId: number, lista: string, soloPendientes: boolean, tag: number | null = null, canal: Canal | null = null) {
+/** `persona`: solo lo que trajo, envió o siguió esa persona (Míos = mi id). */
+export async function listProspects(projectId: number, lista: string, soloPendientes: boolean, tag: number | null = null, canal: Canal | null = null, persona: number | null = null) {
   await io();
   await backfillChannels(projectId);
   const pend = soloPendientes ? "AND p.estado IN ('investigado','en_espera','borrador')" : "";
@@ -91,23 +94,24 @@ export async function listProspects(projectId: number, lista: string, soloPendie
        (SELECT valor FROM contacts c WHERE c.organization_id = o.id AND c.canal = 'whatsapp' ORDER BY c.id LIMIT 1) whatsapp,
        (SELECT valor FROM contacts c WHERE c.organization_id = o.id AND c.canal = 'instagram' ORDER BY c.id LIMIT 1) instagram,
        (SELECT COUNT(*) FROM messages m WHERE m.prospect_id = p.id AND m.estado IN ('borrador','aprobado')) tiene_borrador,
-       r.etiqueta
+       r.etiqueta, p.creado_por,
+       (SELECT m.enviado_por FROM messages m WHERE m.prospect_id = p.id AND m.enviado_por IS NOT NULL ORDER BY m.id DESC LIMIT 1) enviado_por
      FROM prospects p JOIN organizations o ON o.id = p.organization_id LEFT JOIN search_runs r ON r.id = p.search_run_id
-     WHERE p.project_id = ? AND ${listaSql} AND ${tagFilterSql("p.id")} ${pend} ${canalSql(canal)}
+     WHERE p.project_id = ? AND ${listaSql} AND ${tagFilterSql("p.id")} ${pend} ${canalSql(canal)} AND ${personaSql("p.id")}
      ORDER BY CASE p.estado WHEN 'investigado' THEN 0 WHEN 'borrador' THEN 1 WHEN 'en_espera' THEN 2 ELSE 3 END, CASE p.lista WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, p.score DESC, p.id DESC
      LIMIT 300`,
-    projectId, lista, tag, tag,
+    projectId, lista, tag, tag, ...personaParams(persona),
   );
   const counts = await all<{ lista: string; total: number; pendientes: number }>(
     `SELECT lista, COUNT(*) total, SUM(estado IN ('investigado','en_espera','borrador')) pendientes FROM prospects p
-     WHERE project_id = ? AND ${tagFilterSql("p.id")} ${canalSql(canal)} GROUP BY lista ORDER BY lista`,
-    projectId, tag, tag,
+     WHERE project_id = ? AND ${tagFilterSql("p.id")} ${canalSql(canal)} AND ${personaSql("p.id")} GROUP BY lista ORDER BY lista`,
+    projectId, tag, tag, ...personaParams(persona),
   );
   // Cuántos de la lista actual se pueden contactar por cada canal (para los botones de filtro).
   const canales = (await all<{ correo: number; whatsapp: number }>(
     `SELECT SUM(${HAS_CORREO}) correo, SUM(${HAS_WA}) whatsapp FROM prospects p
-     WHERE p.project_id = ? AND ${listaSql} AND ${tagFilterSql("p.id")} ${pend}`,
-    projectId, lista, tag, tag,
+     WHERE p.project_id = ? AND ${listaSql} AND ${tagFilterSql("p.id")} ${pend} AND ${personaSql("p.id")}`,
+    projectId, lista, tag, tag, ...personaParams(persona),
   ))[0];
   return { rows, counts, canales: { correo: canales?.correo ?? 0, whatsapp: canales?.whatsapp ?? 0 } };
 }
@@ -120,12 +124,12 @@ export async function prospectEvidence(prospectId: number) {
 
 export type DraftRow = {
   id: number; prospect_id: number; nombre: string; para: string | null; asunto: string; cuerpo: string; estado: string;
-  validacion_json: string; score: number | null; ficha_json: string; creado_en: string; lote_id: number | null;
+  validacion_json: string; score: number | null; ficha_json: string; creado_en: string; lote_id: number | null; creado_por: number | null;
 };
 export async function listDrafts(projectId: number, tag: number | null = null) {
   await io();
   const drafts = await all<DraftRow>(
-    `SELECT m.id, m.prospect_id, o.nombre, m.para, m.asunto, m.cuerpo, m.estado, m.validacion_json, p.score, p.ficha_json, m.creado_en, m.lote_id
+    `SELECT m.id, m.prospect_id, o.nombre, m.para, m.asunto, m.cuerpo, m.estado, m.validacion_json, p.score, p.ficha_json, m.creado_en, m.lote_id, m.creado_por
      FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE p.project_id = ? AND m.estado IN ('borrador','aprobado') AND m.direccion = 'salida' AND ${tagFilterSql("p.id")}
      ORDER BY m.estado = 'aprobado' DESC, p.score DESC, m.id`,
@@ -140,24 +144,24 @@ export async function listDrafts(projectId: number, tag: number | null = null) {
 export type ReplyRow = {
   id: number; nombre: string; clasificacion: string; fecha: string | null; resumen: string; quien_respondio: string | null;
   pide: string | null; sugerencia: string | null; seguimiento: string | null; tanda: string | null; para: string | null; prospect_id: number; message_id: number;
-  revisado_por_humano: number; confianza: number | null; creado_en: string | null;
+  revisado_por_humano: number; confianza: number | null; creado_en: string | null; seguido_por: number | null; enviado_por: number | null;
 };
-export async function listReplies(projectId: number, tag: number | null = null) {
+export async function listReplies(projectId: number, tag: number | null = null, persona: number | null = null) {
   await io();
   const replies = await all<ReplyRow>(
     `SELECT r.id, o.nombre, r.clasificacion, r.fecha, r.resumen, r.quien_respondio, r.pide, r.sugerencia, m.seguimiento, m.tanda, m.para, p.id prospect_id, m.id message_id,
-            r.revisado_por_humano, r.confianza, r.creado_en
+            r.revisado_por_humano, r.confianza, r.creado_en, r.creado_por seguido_por, m.enviado_por
      FROM reply_events r JOIN messages m ON m.id = r.message_id JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
-     WHERE p.project_id = ? AND ${tagFilterSql("p.id")} ORDER BY r.fecha DESC, r.id DESC`, projectId, tag, tag);
-  const sinRespuesta = await all<{ message_id: number; nombre: string; tanda: string | null; para: string | null; seguimiento: string | null; canal: string; dias: number }>(
-    `SELECT m.id message_id, o.nombre, m.tanda, m.para, m.seguimiento, m.canal, CAST(floor(julianday('now') - julianday(m.enviado_en)) AS INTEGER) dias
+     WHERE p.project_id = ? AND ${tagFilterSql("p.id")} AND ${personaSql("p.id")} ORDER BY r.fecha DESC, r.id DESC`, projectId, tag, tag, ...personaParams(persona));
+  const sinRespuesta = await all<{ message_id: number; nombre: string; tanda: string | null; para: string | null; seguimiento: string | null; canal: string; dias: number; enviado_por: number | null }>(
+    `SELECT m.id message_id, o.nombre, m.tanda, m.para, m.seguimiento, m.canal, CAST(floor(julianday('now') - julianday(m.enviado_en)) AS INTEGER) dias, m.enviado_por
      FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE p.project_id = ? AND m.estado = 'enviado' AND m.direccion = 'salida'
-       AND NOT EXISTS (SELECT 1 FROM reply_events r WHERE r.message_id = m.id) AND ${tagFilterSql("p.id")}
-     ORDER BY m.enviado_en DESC, m.id DESC`, projectId, tag, tag);
-  const retomar = await all<{ nombre: string; motivo: string; fecha: string | null }>(
-    `SELECT o.nombre, f.motivo, f.fecha FROM followups f JOIN prospects p ON p.id = f.prospect_id JOIN organizations o ON o.id = p.organization_id
-     WHERE p.project_id = ? AND f.estado = 'pendiente' ORDER BY f.fecha`, projectId);
+       AND NOT EXISTS (SELECT 1 FROM reply_events r WHERE r.message_id = m.id) AND ${tagFilterSql("p.id")} AND ${personaSql("p.id")}
+     ORDER BY m.enviado_en DESC, m.id DESC`, projectId, tag, tag, ...personaParams(persona));
+  const retomar = await all<{ nombre: string; motivo: string; fecha: string | null; creado_por: number | null }>(
+    `SELECT o.nombre, f.motivo, f.fecha, f.creado_por FROM followups f JOIN prospects p ON p.id = f.prospect_id JOIN organizations o ON o.id = p.organization_id
+     WHERE p.project_id = ? AND f.estado = 'pendiente' AND ${personaSql("p.id")} ORDER BY f.fecha`, projectId, ...personaParams(persona));
   return { replies, sinRespuesta, retomar };
 }
 

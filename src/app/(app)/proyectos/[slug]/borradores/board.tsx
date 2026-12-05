@@ -10,8 +10,9 @@ import { ARREGLOS_AUTO } from "@/lib/fix-labels";
 import { CircleX, Layers, TriangleAlert } from "lucide-react";
 import type { Lote } from "@/lib/lotes";
 import { TandaPanel, TandasBar, imgUrl, type Vista } from "./tandas";
+import { Avatar, type AvatarPersona } from "@/components/avatar";
 
-type Draft = { id: number; nombre: string; para: string | null; asunto: string; cuerpo: string; issues: Issue[]; score: number | null; pegas: string | null; cuando: string | null; tags: { id: number; nombre: string; color: string }[]; nuevo?: boolean; loteId: number | null };
+type Draft = { id: number; nombre: string; para: string | null; asunto: string; cuerpo: string; issues: Issue[]; score: number | null; pegas: string | null; cuando: string | null; tags: { id: number; nombre: string; color: string }[]; nuevo?: boolean; loteId: number | null; autor: AvatarPersona | null };
 
 export function DraftsBoard(props: { projectId: number; drafts: Draft[]; remitente: string; gmailConectado: boolean; etiqueta: string; enviadosHoy: number; lotes: Lote[] }) {
   const todos = props.drafts;
@@ -156,6 +157,7 @@ function DraftCard({ d, lote, mostrarTanda, verTanda, gmail, selected, onToggle 
           <input type="checkbox" checked={selected} onChange={onToggle} disabled={errors.length > 0 || !d.para} className="mt-1.5 accent-[var(--accent)]" />
           <span className="min-w-0">
             <span className="flex items-center gap-2 font-medium">
+              <Avatar persona={d.autor} size={18} titulo="Creado por" />
               {d.nombre}
               {d.nuevo && <span className="rounded-full bg-accent px-1.5 text-[10px] font-medium uppercase tracking-wide text-white">Nuevo</span>}
               {lote && mostrarTanda && (

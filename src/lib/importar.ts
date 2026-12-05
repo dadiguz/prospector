@@ -5,6 +5,7 @@ import { all, get, run, tx } from "@/lib/db";
 import { migrations } from "@/lib/db/migrations";
 import { dataDir } from "@/lib/paths";
 import { ES_SECRETO, FORMATO, esquema, exportarTodo, qi, type Manifiesto } from "@/lib/exportar";
+import { asignarHistorico } from "@/lib/autoria";
 
 /**
  * Importa un .zip hecho con "Exportar todo": valida el respaldo, guarda antes una copia de lo actual
@@ -131,6 +132,8 @@ export async function importarTodo(zip: Buffer): Promise<{ prospectos: number; r
       if (n !== esperado) mal.push(`${t} ${esperado} → ${n}`);
     }
     if (mal.length) throw new Error(`No se importó nada: los conteos no cuadran (${mal.join(", ")}).`);
+    // Respaldo de antes de la autoría: lo histórico es de quien tiene el perfil.
+    if (m.esquema < 4) await asignarHistorico();
   });
 
   const n = (await get<{ c: number }>("SELECT COUNT(*) c FROM prospects"))?.c ?? 0;

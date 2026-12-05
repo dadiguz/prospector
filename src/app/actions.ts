@@ -38,35 +38,35 @@ async function requireProfile() {
 /* ---------- Perfil y ajustes ---------- */
 
 export async function saveProfile(_: FormState, fd: FormData): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   const raw = Object.fromEntries(["nombre", "correo", "telefono", "empresa", "puesto"].map((k) => [k, String(fd.get(k) ?? "")]));
   const parsed = ProfileSchema.safeParse(raw);
   if (!parsed.success) return { error: parsed.error.issues[0].message, fields: raw };
   const first = !await readProfile();
   await writeProfile(parsed.data);
-  await audit(parsed.data.correo, "perfil_guardado");
+  await audit(yo, "perfil_guardado");
   if (first || fd.get("from") === "bienvenida") redirect("/");
   refresh();
   return { ok: true, message: "Perfil guardado." };
 }
 
 export async function saveApiKey(_: FormState, fd: FormData): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   const key = String(fd.get("apiKey") ?? "").trim();
   if (!key) return { error: "Pega tu API key." };
   const v = await validateApiKey(key);
   if (!v.ok) return { error: v.error };
   const where = await setSecret("anthropic_api_key", key);
-  await audit((await readProfile())?.correo ?? "owner", "api_key_guardada", where);
+  await audit(yo, "api_key_guardada", where);
   refresh();
   const MSG = { entorno: "Conectada.", base_cifrada: "Conectada. Guardada cifrada en la base.", llavero: "Conectada. Guardada en el llavero del sistema.", archivo_cifrado: "Conectada. Guardada en un archivo cifrado (no hay llavero disponible)." };
   return { ok: true, message: MSG[where] };
 }
 
 export async function removeApiKey() {
-  await requireActor();
+  const yo = await requireActor();
   await deleteSecret("anthropic_api_key");
-  await audit((await readProfile())?.correo ?? "owner", "api_key_borrada");
+  await audit(yo, "api_key_borrada");
   refresh();
 }
 
@@ -89,7 +89,7 @@ export async function saveSettings(_: FormState, fd: FormData): Promise<FormStat
 /* ---------- Prospectos ---------- */
 
 export async function createDraft(prospectId: number, sinVariables = true): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   const profile = await requireProfile();
   const p = await get<{ project_id: number; estado: string; lista: string }>("SELECT project_id, estado, lista FROM prospects WHERE id = ?", prospectId);
   if (!p) return { error: "Prospecto no encontrado." };
@@ -103,9 +103,9 @@ export async function createDraft(prospectId: number, sinVariables = true): Prom
   if (blocker) return { error: blocker };
   await tx(async () => {
     await run(
-      `INSERT INTO messages (prospect_id, canal, direccion, template_id, template_version, para, asunto, cuerpo, cuerpo_original, validacion_json, estado)
-       VALUES (?, 'correo', 'salida', ?, ?, ?, ?, ?, ?, ?, 'borrador')`,
-      prospectId, d.templateId, d.templateVersion, d.para, d.asunto, d.cuerpo, d.cuerpo, JSON.stringify(d.issues),
+      `INSERT INTO messages (prospect_id, canal, direccion, template_id, template_version, para, asunto, cuerpo, cuerpo_original, validacion_json, estado, creado_por)
+       VALUES (?, 'correo', 'salida', ?, ?, ?, ?, ?, ?, ?, 'borrador', ?)`,
+      prospectId, d.templateId, d.templateVersion, d.para, d.asunto, d.cuerpo, d.cuerpo, JSON.stringify(d.issues), yo.id,
     );
     await run("UPDATE prospects SET estado = 'borrador', actualizado_en = datetime('now') WHERE id = ?", prospectId);
   });
@@ -115,8 +115,8 @@ export async function createDraft(prospectId: number, sinVariables = true): Prom
 
 /** Registra que el usuario ya mandó el WhatsApp desde su teléfono (la app no envía WhatsApp). */
 export async function markWhatsappSent(prospectId: number, texto: string, telefono: string): Promise<FormState> {
-  await requireActor();
-  const profile = await requireProfile();
+  const yo = await requireActor();
+  await requireProfile();
   const tel = z.string().regex(/^\d{10,13}$/).safeParse(telefono);
   if (!tel.success) return { error: "Teléfono no válido." };
   const p = await get<{ estado: string }>("SELECT estado FROM prospects WHERE id = ?", prospectId);
@@ -124,13 +124,13 @@ export async function markWhatsappSent(prospectId: number, texto: string, telefo
   const tanda = `WhatsApp ${new Date().toLocaleDateString("es-MX", { day: "2-digit", month: "short" })}`;
   await tx(async () => {
     await run(
-      `INSERT INTO messages (prospect_id, canal, direccion, para, asunto, cuerpo, cuerpo_original, estado, enviado_en, aprobado_por, tanda)
-       VALUES (?, 'whatsapp', 'salida', ?, 'WhatsApp', ?, ?, 'enviado', datetime('now','localtime'), ?, ?)`,
-      prospectId, tel.data, texto.slice(0, 4000), texto.slice(0, 4000), profile.correo, tanda,
+      `INSERT INTO messages (prospect_id, canal, direccion, para, asunto, cuerpo, cuerpo_original, estado, enviado_en, aprobado_por, tanda, creado_por, enviado_por)
+       VALUES (?, 'whatsapp', 'salida', ?, 'WhatsApp', ?, ?, 'enviado', datetime('now','localtime'), ?, ?, ?, ?)`,
+      prospectId, tel.data, texto.slice(0, 4000), texto.slice(0, 4000), yo.correo, tanda, yo.id, yo.id,
     );
     await run("UPDATE prospects SET estado = 'enviado', actualizado_en = datetime('now') WHERE id = ?", prospectId);
   });
-  await audit(profile.correo, "whatsapp_registrado", `${tel.data}`);
+  await audit(yo, "whatsapp_registrado", `${tel.data}`);
   refresh();
   return { ok: true, message: "Registrado como enviado por WhatsApp." };
 }
@@ -143,10 +143,10 @@ export async function discardProspect(prospectId: number, motivo: string) {
 }
 
 export async function postponeProspect(prospectId: number, fecha: string) {
-  await requireActor();
+  const yo = await requireActor();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return;
   await run("UPDATE prospects SET estado = 'en_espera', no_contactar_antes_de = ? WHERE id = ?", fecha, prospectId);
-  await run("INSERT INTO followups (prospect_id, tipo, fecha, motivo) VALUES (?, 'retomar', ?, 'Pospuesto en la revisión')", prospectId, fecha);
+  await run("INSERT INTO followups (prospect_id, tipo, fecha, motivo, creado_por) VALUES (?, 'retomar', ?, 'Pospuesto en la revisión', ?)", prospectId, fecha, yo.id);
   refresh();
 }
 
@@ -203,8 +203,8 @@ async function checkBatch(projectId: number, messageIds: number[]): Promise<{ ro
  * Registrar como enviado (modo sin Gmail): el usuario lo mandó desde su correo.
  */
 export async function markSent(projectId: number, messageIds: number[]): Promise<FormState> {
-  await requireActor();
-  const profile = await requireProfile();
+  const yo = await requireActor();
+  await requireProfile();
   const check = await checkBatch(projectId, messageIds);
   if ("error" in check) return { error: check.error };
   const rows = check.rows;
@@ -212,10 +212,10 @@ export async function markSent(projectId: number, messageIds: number[]): Promise
   const tanda = `Tanda ${new Date().toLocaleDateString("es-MX", { day: "2-digit", month: "short" })}`;
   await tx(async () => {
     for (const r of rows) {
-      await run("UPDATE messages SET estado = 'enviado', enviado_en = datetime('now','localtime'), aprobado_por = ?, tanda = ? WHERE id = ?", profile.correo, await nombreLoteDeMensaje(r.id) ?? tanda, r.id);
+      await run("UPDATE messages SET estado = 'enviado', enviado_en = datetime('now','localtime'), aprobado_por = ?, enviado_por = ?, tanda = ? WHERE id = ?", yo.correo, yo.id, await nombreLoteDeMensaje(r.id) ?? tanda, r.id);
       await run("UPDATE prospects SET estado = 'enviado', actualizado_en = datetime('now') WHERE id = ?", r.prospect_id);
     }
-    await audit(profile.correo, "marcar_enviados", `${rows.length} correos: ${rows.map((r) => r.para).join(", ")}`);
+    await audit(yo, "marcar_enviados", `${rows.length} correos: ${rows.map((r) => r.para).join(", ")}`);
   });
   refresh();
   return { ok: true, message: `${rows.length} registrado(s) como enviado(s).` };
@@ -232,7 +232,7 @@ const ReplyInput = z.object({
 });
 
 export async function recordReply(_: FormState, fd: FormData): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   const parsed = ReplyInput.safeParse({
     messageId: Number(fd.get("messageId")),
     clasificacion: fd.get("clasificacion"),
@@ -243,7 +243,7 @@ export async function recordReply(_: FormState, fd: FormData): Promise<FormState
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const r = parsed.data;
   try {
-    await recordReplyEvent({ messageId: r.messageId, clasificacion: r.clasificacion, resumen: r.resumen, quien: r.quien, pide: r.pide });
+    await recordReplyEvent({ messageId: r.messageId, clasificacion: r.clasificacion, resumen: r.resumen, quien: r.quien, pide: r.pide, creadoPor: yo.id });
   } catch (e) {
     return { error: (e as Error).message };
   }
@@ -451,7 +451,7 @@ export async function makeBrochure(replyId: number, indicacion?: string): Promis
 /* ---------- Búsqueda ---------- */
 
 export async function startSearch(_: FormState, fd: FormData): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   await requireProfile();
   const segmentId = Number(fd.get("segmentId"));
   const cuantos = Math.max(1, Math.min(25, Number(fd.get("cuantos") ?? 10)));
@@ -459,7 +459,7 @@ export async function startSearch(_: FormState, fd: FormData): Promise<FormState
   const c = String(fd.get("canal") ?? "correo");
   const canal: CanalBusqueda = c === "whatsapp" || c === "cualquiera" ? c : "correo";
   try {
-    await startSearchJob(segmentId, cuantos, presupuesto, canal, String(fd.get("indicaciones") ?? ""), String(fd.get("pais") ?? "México"));
+    await startSearchJob(yo, segmentId, cuantos, presupuesto, canal, String(fd.get("indicaciones") ?? ""), String(fd.get("pais") ?? "México"));
   } catch (e) {
     return { error: (e as Error).message };
   }
@@ -469,10 +469,10 @@ export async function startSearch(_: FormState, fd: FormData): Promise<FormState
 
 /** Vuelve a lanzar una búsqueda terminada con los mismos parámetros, sin repetir prospectos. */
 export async function repeatSearch(jobId: number): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   await requireProfile();
   try {
-    await repeatSearchJob(jobId);
+    await repeatSearchJob(yo, jobId);
   } catch (e) {
     return { error: (e as Error).message };
   }
@@ -490,21 +490,21 @@ export async function cancelJob(jobId: number): Promise<FormState> {
 /* ---------- Gmail ---------- */
 
 export async function saveGmailClient(_: FormState, fd: FormData): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   const clientId = String(fd.get("clientId") ?? "").trim();
   const clientSecret = String(fd.get("clientSecret") ?? "").trim();
   if (!/\.apps\.googleusercontent\.com$/.test(clientId)) return { error: "El Client ID termina en .apps.googleusercontent.com." };
   if (clientSecret.length < 10) return { error: "Pega el Client secret del mismo cliente OAuth." };
   await saveGmailClientImpl(clientId, clientSecret);
-  await audit((await readProfile())?.correo ?? "owner", "gmail_cliente_guardado");
+  await audit(yo, "gmail_cliente_guardado");
   refresh();
   return { ok: true, message: "Guardado en el llavero. Ahora conecta tu cuenta." };
 }
 
 export async function disconnectGmail() {
-  await requireActor();
+  const yo = await requireActor();
   await gmailDisconnect();
-  await audit((await readProfile())?.correo ?? "owner", "gmail_desconectado");
+  await audit(yo, "gmail_desconectado");
   refresh();
 }
 
@@ -562,7 +562,7 @@ export async function pushDraftsToGmail(projectId: number, messageIds: number[])
  * solo el primero de la tanda (redirecciones y firma), como antes.
  */
 export async function sendViaGmail(projectId: number, messageIds: number[], opts: { verificar?: boolean } = {}): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   const verificar = opts.verificar ?? true;
   const profile = await requireProfile();
   const check = await checkBatch(projectId, messageIds);
@@ -581,11 +581,11 @@ export async function sendViaGmail(projectId: number, messageIds: number[], opts
       const draftId = await upsertGmailDraft(r, profile.nombre, label);
       const s = await gmailApi.sendDraft(draftId, label);
       await run(
-        "UPDATE messages SET estado = 'enviado', enviado_en = datetime('now','localtime'), aprobado_por = ?, tanda = ?, gmail_message_id = ?, gmail_thread_id = ? WHERE id = ?",
-        from, await nombreLoteDeMensaje(r.id) ?? tanda, s.messageId, s.threadId, r.id,
+        "UPDATE messages SET estado = 'enviado', enviado_en = datetime('now','localtime'), aprobado_por = ?, enviado_por = ?, tanda = ?, gmail_message_id = ?, gmail_thread_id = ? WHERE id = ?",
+        from, yo.id, await nombreLoteDeMensaje(r.id) ?? tanda, s.messageId, s.threadId, r.id,
       );
       await run("UPDATE prospects SET estado = 'enviado', actualizado_en = datetime('now') WHERE id = ?", r.prospect_id);
-      await audit(from, "correo_enviado", `${r.para} · ${r.asunto}`);
+      await audit(yo, "correo_enviado", `${r.para} · ${r.asunto} · desde ${from}`);
       enviados.push(r.para);
       if (enviados.length === 1 && verificar) {
         const v = await gmailApi.verifySent(s.messageId, firma);
@@ -641,12 +641,12 @@ export async function syncInbox(projectId: number): Promise<FormState> {
 
 /** Revisión humana de una clasificación automática. */
 export async function confirmReply(replyId: number, clasificacion: string): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   const c = z.enum(["interesado", "acuse", "no_ahora", "no", "rebote", "auto_respuesta", "vacia", "baja", "otro"]).parse(clasificacion);
   const r = await get<{ message_id: number; resumen: string; quien_respondio: string | null; en_copia: string | null; pide: string | null; fecha: string; gmail_message_id: string | null; clasificacion: string }>(
     "SELECT * FROM reply_events WHERE id = ?", replyId);
   if (!r) return { error: "No encontrada." };
-  if (c === r.clasificacion) await run("UPDATE reply_events SET revisado_por_humano = 1 WHERE id = ?", replyId);
+  if (c === r.clasificacion) await run("UPDATE reply_events SET revisado_por_humano = 1, creado_por = ? WHERE id = ?", yo.id, replyId);
   else {
     // Deshacer la supresión que pudo poner una clasificación automática equivocada.
     if (["no", "baja"].includes(r.clasificacion) && !["no", "baja"].includes(c)) {
@@ -656,7 +656,7 @@ export async function confirmReply(replyId: number, clasificacion: string): Prom
     await run("DELETE FROM reply_events WHERE id = ?", replyId);
     await recordReplyEvent({
       messageId: r.message_id, clasificacion: c, resumen: r.resumen, fecha: r.fecha, quien: r.quien_respondio, enCopia: r.en_copia,
-      pide: (r.pide as "info" | "llamada" | "reunion" | "nada" | null) ?? null, gmailMessageId: r.gmail_message_id,
+      pide: (r.pide as "info" | "llamada" | "reunion" | "nada" | null) ?? null, gmailMessageId: r.gmail_message_id, creadoPor: yo.id,
     });
   }
   refresh();
@@ -707,12 +707,12 @@ export async function saveProject(doc: ProjectDoc, existingSlug: string | null):
 
 /** Guarda en el directorio los correos elegidos de una carga y, si traen proyecto, los agrega como prospectos. */
 export async function importarCarga(filas: unknown[]): Promise<FormState & { directorio?: number; prospectos?: number }> {
-  await requireActor();
+  const yo = await requireActor();
   await requireProfile();
   const parsed = z.array(FilaImport).max(2000).safeParse(filas);
   if (!parsed.success) return { error: "Hay filas con datos inválidos." };
-  const r = await importarFilas(parsed.data);
-  await audit((await readProfile())?.correo ?? "owner", "carga_directorio", `${r.directorio} correos, ${r.prospectos} prospectos`);
+  const r = await importarFilas(parsed.data, yo.id);
+  await audit(yo, "carga_directorio", `${r.directorio} correos, ${r.prospectos} prospectos`);
   refresh();
   return {
     ok: true,
@@ -773,13 +773,13 @@ export async function repensarIdeas(filas: unknown[]): Promise<FormState & { ide
 
 /** Agrega una idea de la carga como segmento nuevo de un proyecto existente. */
 export async function crearSegmentoDesdeIdea(slug: string, titulo: string, idea: string): Promise<FormState & { segmento?: string }> {
-  await requireActor();
+  const yo = await requireActor();
   await requireProfile();
   const d = z.object({ slug: z.string().min(1).max(120), titulo: z.string().max(200), idea: z.string().trim().min(10).max(4000) }).safeParse({ slug, titulo, idea });
   if (!d.success) return { error: "La idea es muy corta." };
   try {
     const segmento = await agregarSegmento(d.data.slug, d.data.titulo, d.data.idea);
-    await audit((await readProfile())?.correo ?? "owner", "segmento_desde_carga", `${d.data.slug}: ${segmento}`);
+    await audit(yo, "segmento_desde_carga", `${d.data.slug}: ${segmento}`);
     refresh();
     return { ok: true, segmento, message: `Segmento "${segmento}" agregado.` };
   } catch (e) {
@@ -820,11 +820,11 @@ export async function improveField(campo: string, etiqueta: string, valor: strin
 
 /** Arma una tanda con los borradores que eligió la pantalla (los siguientes N sin tanda). */
 export async function armarTanda(projectId: number, ids: number[]): Promise<FormState & { loteId?: number }> {
-  await requireActor();
+  const yo = await requireActor();
   await requireProfile();
   const d = z.array(z.number().int()).min(1).max(500).safeParse(ids);
   if (!d.success) return { error: "No hay borradores para la tanda." };
-  const r = await armarLote(projectId, d.data);
+  const r = await armarLote(projectId, d.data, yo.id);
   if (!r.n) return { error: "Esos borradores ya están en una tanda." };
   refresh();
   return { ok: true, loteId: r.id, message: `${r.nombre}: ${r.n} borrador(es).` };
@@ -901,10 +901,10 @@ export async function createDraftsBulk(prospectIds: number[], sinVariables = tru
 }
 
 export async function tagProspects(projectId: number, prospectIds: number[], nombre: string): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   const ids = z.array(z.number().int()).min(1).max(500).parse(prospectIds);
   if (!nombre.trim()) return { error: "Escribe el nombre de la etiqueta." };
-  const labelId = await userTag(projectId, nombre);
+  const labelId = await userTag(projectId, nombre, yo.id);
   for (const id of ids) if (await get("SELECT 1 FROM prospects WHERE id = ? AND project_id = ?", id, projectId)) await tagProspect(id, labelId);
   refresh();
   return { ok: true, message: `Etiqueta “${nombre.trim()}” aplicada a ${ids.length}.` };
@@ -925,7 +925,7 @@ const SegmentInput = z.object({
 });
 
 export async function saveSegment(projectId: number, segmentId: number | null, input: { nombre: string; definicion: string; consultas: string[] }): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   const p = SegmentInput.safeParse(input);
   if (!p.success) return { error: p.error.issues[0].message };
   const { nombre, definicion, consultas } = p.data;
@@ -940,7 +940,7 @@ export async function saveSegment(projectId: number, segmentId: number | null, i
     await run("INSERT INTO segments (project_id, nombre, definicion, consultas_json, hook_id, template_id) VALUES (?, ?, ?, ?, ?, ?)",
       projectId, nombre, definicion, JSON.stringify(consultas), hook?.id ?? null, tpl?.id ?? null);
   }
-  await audit((await readProfile())?.correo ?? "owner", segmentId ? "segmento_editado" : "segmento_creado", nombre);
+  await audit(yo, segmentId ? "segmento_editado" : "segmento_creado", nombre);
   refresh();
   return { ok: true, message: segmentId ? "Segmento guardado." : "Segmento agregado." };
 }
@@ -975,7 +975,7 @@ export async function removeDraftVariables(projectId: number, messageIds?: numbe
 
 /** Arreglos automáticos elegidos en el apartado "Problemas" de Borradores. Cada borrador se vuelve a validar. */
 export async function fixDrafts(projectId: number, arreglos: { regla: string; ids: number[] }[]): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   const lista = z.array(z.object({ regla: z.enum(Object.keys(ARREGLOS_AUTO) as [string, ...string[]]), ids: z.array(z.number().int()).max(500) })).max(20).parse(arreglos);
   const porId = new Map<number, string[]>();
   for (const a of lista) for (const id of a.ids) porId.set(id, [...(porId.get(id) ?? []), a.regla]);
@@ -995,7 +995,7 @@ export async function fixDrafts(projectId: number, arreglos: { regla: string; id
       n++;
     }
   });
-  await audit((await readProfile())?.correo ?? "owner", "borradores_arreglados", `${n} borradores: ${lista.map((a) => a.regla).join(", ")}`);
+  await audit(yo, "borradores_arreglados", `${n} borradores: ${lista.map((a) => a.regla).join(", ")}`);
   refresh();
   return { ok: true, message: n ? `${n} borrador(es) arreglado(s).` : "No hubo cambios." };
 }
@@ -1004,7 +1004,7 @@ export async function fixDrafts(projectId: number, arreglos: { regla: string; id
 
 /** Aplica las propuestas del asistente que el usuario aprobó. Cada una se vuelve a validar. */
 export async function applyAssistant(projectId: number, propuestas: Propuesta[]): Promise<FormState> {
-  await requireActor();
+  const yo = await requireActor();
   const ps = z.array(z.object({ tipo: z.string() }).passthrough()).max(300).parse(propuestas) as unknown as Propuesta[];
   const partes: string[] = [];
   const e = await applyEdits(projectId, ps);
@@ -1029,7 +1029,7 @@ export async function applyAssistant(projectId: number, propuestas: Propuesta[])
       if (r?.ok) partes.push(`etiqueta “${p.etiqueta}” en ${p.prospectIds.length}`);
     }
   }
-  await audit("asistente", "aplicar", JSON.stringify(ps.map((p) => p.tipo)));
+  await audit(yo, "asistente_aplicar", JSON.stringify(ps.map((p) => p.tipo)));
   refresh();
   if (!partes.length) return { error: errores.join(" ") || "No se aplicó nada: los elementos cambiaron. Vuelve a pedirlo." };
   return { ok: true, message: `Listo: ${partes.join(", ")}.`, error: errores.length ? errores.join(" ") : undefined };

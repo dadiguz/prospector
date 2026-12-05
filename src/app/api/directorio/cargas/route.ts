@@ -20,6 +20,6 @@ export async function POST(req: Request) {
   if (!b.success) return Response.json({ error: "Datos inválidos." }, { status: 400 });
   const e = b.data as unknown as EstadoCarga;
   const muestra = e.registros.slice(0, 25).map((r) => [r.negocio, r.descripcion, r.ciudad, r.estado].filter(Boolean).join(" | ")).join("\n");
-  const id = await guardarCarga(await tituloSugerido(muestra, ""), "", e);
+  const id = await guardarCarga(await tituloSugerido(muestra, ""), "", e, sesion.actor.id);
   return Response.json({ id });
 }

@@ -10,6 +10,8 @@ import { Info, More } from "@/components/info";
 import { AutoRefresh, ActionButton } from "@/components/client";
 import { cancelJob, repeatSearch } from "@/app/actions";
 import { SegmentCard, NewSegment } from "./segment-card";
+import { Avatar } from "@/components/avatar";
+import { equipoPorId } from "@/lib/autoria";
 
 const JOB_LABEL: Record<string, { label: string; tone: "ok" | "warn" | "bad" | "neutral" | "accent" }> = {
   pendiente: { label: "En cola", tone: "neutral" },
@@ -34,6 +36,7 @@ async function ProjectPageContent({ params }: PageProps<"/proyectos/[slug]">) {
   const pend = d.facts.filter((f) => f.tipo === "pendiente");
 
   const recientes = d.jobs.slice(0, 3);
+  const equipo = await equipoPorId();
 
   return (
     <>
@@ -73,6 +76,7 @@ async function ProjectPageContent({ params }: PageProps<"/proyectos/[slug]">) {
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                     <Badge tone={l.tone}>{l.label}</Badge>
                     <span className="min-w-0 flex-1 truncate">{j.etiqueta.replace(/^Búsqueda\s*/, "")}</span>
+                    <Avatar persona={j.creado_por ? equipo.get(j.creado_por) : null} size={20} />
                     <Info label="Detalles de la búsqueda">
                       <span className="block">{j.hechos}/{j.pasos} pasos · US${j.costo.toFixed(2)}</span>
                       {j.mensaje && <span className="mt-1 block">{j.mensaje}</span>}

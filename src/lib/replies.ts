@@ -27,6 +27,8 @@ export async function recordReplyEvent(r: {
   pide?: "info" | "llamada" | "reunion" | "nada" | null;
   gmailMessageId?: string | null;
   revisado?: boolean;
+  /** Quién la registró o revisó (null: la trajo la sincronización). */
+  creadoPor?: number | null;
 }) {
   const m = await get<{ prospect_id: number; contact_id: number | null; para: string | null; project_id: number }>(
     "SELECT m.prospect_id, m.contact_id, m.para, p.project_id FROM messages m JOIN prospects p ON p.id = m.prospect_id WHERE m.id = ?",
@@ -35,10 +37,10 @@ export async function recordReplyEvent(r: {
   if (!m) throw new Error("Mensaje no encontrado.");
   await tx(async () => {
     await run(
-      `INSERT INTO reply_events (message_id, fecha, clasificacion, confianza, resumen, quien_respondio, en_copia, pide, revisado_por_humano, gmail_message_id, creado_en)
-       VALUES (?, COALESCE(?, date('now','localtime')), ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+      `INSERT INTO reply_events (message_id, fecha, clasificacion, confianza, resumen, quien_respondio, en_copia, pide, revisado_por_humano, gmail_message_id, creado_en, creado_por)
+       VALUES (?, COALESCE(?, date('now','localtime')), ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)`,
       r.messageId, r.fecha ?? null, r.clasificacion, r.confianza ?? 1, r.resumen, r.quien ?? null, r.enCopia ?? null, r.pide ?? null,
-      r.revisado === false ? 0 : 1, r.gmailMessageId ?? null,
+      r.revisado === false ? 0 : 1, r.gmailMessageId ?? null, r.creadoPor ?? null,
     );
     const estado = ESTADO[r.clasificacion];
     if (estado) await run("UPDATE prospects SET estado = ?, actualizado_en = datetime('now') WHERE id = ?", estado, m.prospect_id);

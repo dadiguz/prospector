@@ -18,6 +18,10 @@ import { ReplyDetailButton } from "./detail";
 import { lastSeen, esNuevo } from "@/lib/vistas";
 import { SeenTracker } from "@/components/seen-tracker";
 import { gmailStatus } from "@/lib/gmail/oauth";
+import { Avatar } from "@/components/avatar";
+import { PersonaFilter } from "@/components/persona-filter";
+import { equipo as leerEquipo, type Persona } from "@/lib/autoria";
+import { getActor } from "@/lib/auth/actor";
 
 const ORDER = ["interesado", "acuse", "otro", "no_ahora", "no", "baja", "rebote", "auto_respuesta", "vacia"];
 const VISTAS = [
@@ -36,6 +40,18 @@ const FILTROS: { key: string; label: string; clases: string[] }[] = [
 const tabCls = (on: boolean) => `rounded-lg px-2.5 py-1 text-sm ${on ? "bg-surface font-medium text-ink shadow-sm ring-1 ring-line" : "text-ink-2 hover:text-ink"}`;
 const pillCls = (on: boolean) => `inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs ${on ? "border-ink bg-surface text-ink" : "border-line-strong text-ink-2 hover:bg-[#efede5]"}`;
 const fecha = (f: string | null) => f && new Date(f + "T12:00").toLocaleDateString("es-MX", { day: "numeric", month: "short" });
+/** Avatares chicos de quién envió y quién dio seguimiento. */
+function Autores({ porId, enviado, seguido }: { porId: Map<number, Persona>; enviado: number | null; seguido?: number | null }) {
+  const e = enviado ? porId.get(enviado) : undefined;
+  const s = seguido ? porId.get(seguido) : undefined;
+  if (!e && !s) return null;
+  return (
+    <span className="inline-flex items-center gap-1 align-middle">
+      {e && <Avatar persona={e} size={16} titulo="Enviado por" />}
+      {s && s.id !== e?.id && <Avatar persona={s} size={16} titulo="Seguimiento por" />}
+    </span>
+  );
+}
 const pct = (x: number) => `${(x * 100).toFixed(x > 0 && x < 0.1 ? 1 : 0)}%`;
 
 async function RespuestasContent({ params, searchParams }: PageProps<"/proyectos/[slug]/respuestas">) {
@@ -45,7 +61,11 @@ async function RespuestasContent({ params, searchParams }: PageProps<"/proyectos
   if (!project) notFound();
   const tags = await projectTags(project.id);
   const tagId = tags.some((t) => String(t.id) === sp.tag) ? Number(sp.tag) : null;
-  const lr = await listReplies(project.id, tagId);
+  const [actor, equipo] = await Promise.all([getActor(), leerEquipo()]);
+  const yo = actor?.id ?? 0;
+  const porId = new Map(equipo.map((p) => [p.id, p]));
+  const persona = equipo.some((p) => String(p.id) === sp.de) ? Number(sp.de) : null;
+  const lr = await listReplies(project.id, tagId, persona);
   const q = typeof sp.q === "string" ? sp.q : "";
   const replies = q ? lr.replies.filter((r) => coincide(q, r.nombre, r.para, r.resumen, r.quien_respondio, r.tanda)) : lr.replies;
   const sinRespuesta = q ? lr.sinRespuesta.filter((s) => coincide(q, s.nombre, s.para, s.tanda)) : lr.sinRespuesta;
@@ -75,7 +95,10 @@ async function RespuestasContent({ params, searchParams }: PageProps<"/proyectos
             {s.canal === "whatsapp" && <span className="inline-flex items-center gap-1 text-xs text-ink-2"><WhatsAppIcon size={13} /> WhatsApp</span>}
             {vista === "sin" && s.dias >= diasSeg && <Badge tone="warn">Toca seguimiento</Badge>}
           </div>
-          <p className="mt-1 text-xs text-ink-3">{[s.canal === "whatsapp" && s.para ? s.para.replace(/^52(\d{3})(\d{3})(\d{4})$/, "$1 $2 $3") : s.para, s.tanda, `hace ${s.dias} día${s.dias === 1 ? "" : "s"}`].filter(Boolean).join(" · ")}</p>
+          <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-3">
+            <Autores porId={porId} enviado={s.enviado_por} />
+            {[s.canal === "whatsapp" && s.para ? s.para.replace(/^52(\d{3})(\d{3})(\d{4})$/, "$1 $2 $3") : s.para, s.tanda, `hace ${s.dias} día${s.dias === 1 ? "" : "s"}`].filter(Boolean).join(" · ")}
+          </p>
         </div>
         {!s.seguimiento && <AgentReply tipo="seguimiento" id={s.message_id} sugerencia={null} />}
       </div>
@@ -84,7 +107,7 @@ async function RespuestasContent({ params, searchParams }: PageProps<"/proyectos
   );
   const qs = (cambio: Record<string, string | null>) => {
     const p = new URLSearchParams();
-    const base: Record<string, string | null> = { vista: vista === "con" ? null : vista, filtro: filtro === "todas" ? null : filtro, tag: tagId ? String(tagId) : null, q: q || null, ...cambio };
+    const base: Record<string, string | null> = { vista: vista === "con" ? null : vista, filtro: filtro === "todas" ? null : filtro, tag: tagId ? String(tagId) : null, de: persona ? String(persona) : null, q: q || null, ...cambio };
     if (base.vista === "con") base.vista = null;
     for (const [k, v] of Object.entries(base)) if (v) p.set(k, v);
     const s = p.toString();
@@ -97,6 +120,7 @@ async function RespuestasContent({ params, searchParams }: PageProps<"/proyectos
       <div className="flex flex-wrap items-start justify-between gap-x-4">
         <PageTitle>Respuestas</PageTitle>
         <div className="flex flex-wrap items-center justify-end gap-2 pt-3">
+          <PersonaFilter equipo={equipo} yo={yo} activo={persona} hrefFor={(id) => qs({ de: id ? String(id) : null })} />
           <SearchBox placeholder="Buscar negocio, correo o respuesta" className="w-64" /><TagFilter tags={tags} active={tagId} hrefFor={(id) => qs({ tag: id ? String(id) : null })} /></div>
       </div>
       {nuevas > 0 && <p className="-mt-3 mb-4 text-sm text-accent">{nuevas} nueva(s)</p>}
@@ -131,7 +155,7 @@ async function RespuestasContent({ params, searchParams }: PageProps<"/proyectos
             })}
           </div>
           {visibles.length === 0 ? (
-            <Empty>{q ? `Nada coincide con «${q}».` : conRespuesta.length === 0 ? "Aún no hay respuestas." : "Nada con este filtro."}</Empty>
+            <Empty>{q ? `Nada coincide con «${q}».` : persona ? "Nada aquí." : conRespuesta.length === 0 ? "Aún no hay respuestas." : "Nada con este filtro."}</Empty>
           ) : (
             <ul className="space-y-3">
               {visibles.map((r) => {
@@ -149,7 +173,10 @@ async function RespuestasContent({ params, searchParams }: PageProps<"/proyectos
                           {r.pide && r.pide !== "nada" && <Badge tone="accent">Pide {r.pide === "info" ? "información" : r.pide}</Badge>}
                         </div>
                         <p className="mt-1 text-sm">{r.resumen}</p>
-                        <p className="mt-1 text-xs text-ink-3">{[r.quien_respondio, fecha(r.fecha), r.tanda].filter(Boolean).join(" · ")}</p>
+                        <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-3">
+                          <Autores porId={porId} enviado={r.enviado_por} seguido={r.seguido_por} />
+                          {[r.quien_respondio, fecha(r.fecha), r.tanda].filter(Boolean).join(" · ")}
+                        </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <ReplyDetailButton replyId={r.id} slug={project.slug} />
@@ -225,7 +252,7 @@ async function RespuestasContent({ params, searchParams }: PageProps<"/proyectos
         <Section title="Retomar">
           <ul className="space-y-1 text-sm">
             {retomar.map((r, i) => (
-              <li key={i}>· <span className="font-medium">{r.nombre}</span>: {r.motivo}{r.fecha ? ` (${r.fecha})` : ""}</li>
+              <li key={i} className="flex items-center gap-1.5">· <span className="font-medium">{r.nombre}</span>: {r.motivo}{r.fecha ? ` (${r.fecha})` : ""}<Avatar persona={r.creado_por ? porId.get(r.creado_por) : null} size={16} titulo="Seguimiento por" /></li>
             ))}
           </ul>
         </Section>

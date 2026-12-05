@@ -353,7 +353,7 @@ export type FilaImport = z.infer<typeof FilaImport>;
  * Guarda en el directorio (organización + contacto) y, si se eligió proyecto, como prospecto
  * "por revisar" en ese proyecto. No crea borradores ni envía nada.
  */
-export async function importarFilas(filas: FilaImport[]): Promise<{ directorio: number; prospectos: number; omitidos: string[] }> {
+export async function importarFilas(filas: FilaImport[], creadoPor: number | null = null): Promise<{ directorio: number; prospectos: number; omitidos: string[] }> {
   let directorio = 0;
   let prospectos = 0;
   const omitidos: string[] = [];
@@ -389,8 +389,8 @@ export async function importarFilas(filas: FilaImport[]): Promise<{ directorio: 
         n: f.negocio, lugar: [f.ciudad, f.estado].filter(Boolean).join(", "),
       };
       await run(
-        "INSERT INTO prospects (project_id, organization_id, segment_id, ficha_json, lista, estado) VALUES (?, ?, ?, ?, 'B', 'investigado')",
-        p.id, org.id, seg?.id ?? null, JSON.stringify(ficha),
+        "INSERT INTO prospects (project_id, organization_id, segment_id, ficha_json, lista, estado, creado_por) VALUES (?, ?, ?, ?, 'B', 'investigado', ?)",
+        p.id, org.id, seg?.id ?? null, JSON.stringify(ficha), creadoPor,
       );
       prospectos++;
     }
@@ -457,10 +457,10 @@ export async function tituloSugerido(muestra: string, archivos: string): Promise
   }
 }
 
-export async function guardarCarga(titulo: string, archivos: string, e: EstadoCarga): Promise<number> {
+export async function guardarCarga(titulo: string, archivos: string, e: EstadoCarga, creadoPor: number | null = null): Promise<number> {
   return await insert(
-      "INSERT INTO cargas (titulo, archivos, total, registros_json, ideas_json, asignado_json, agregados_json, segmentos_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      titulo, archivos, e.registros.length, JSON.stringify(e.registros), JSON.stringify(e.ideas), JSON.stringify(e.asignado), JSON.stringify(e.agregados), JSON.stringify(e.segmentos),
+      "INSERT INTO cargas (titulo, archivos, total, registros_json, ideas_json, asignado_json, agregados_json, segmentos_json, creado_por) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      titulo, archivos, e.registros.length, JSON.stringify(e.registros), JSON.stringify(e.ideas), JSON.stringify(e.asignado), JSON.stringify(e.agregados), JSON.stringify(e.segmentos), creadoPor,
     );
 }
 

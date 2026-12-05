@@ -138,7 +138,7 @@ const CANAL_PROMPT: Record<CanalBusqueda, { descubrir: string; investigar: strin
   },
 };
 
-export async function startSearchJob(segmentId: number, cuantos: number, presupuestoUsd: number, canal: CanalBusqueda = "correo", indicaciones = "", paisPedido = "México") {
+export async function startSearchJob(autor: { id: number; correo: string }, segmentId: number, cuantos: number, presupuestoUsd: number, canal: CanalBusqueda = "correo", indicaciones = "", paisPedido = "México") {
   const pais = paisValido(paisPedido);
   const etiquetaPais = esMexico(pais) ? "" : ` · ${pais}`;
   if (!(await getSecret("anthropic_api_key"))) throw new NoApiKeyError();
@@ -147,16 +147,16 @@ export async function startSearchJob(segmentId: number, cuantos: number, presupu
   const jobId = await tx(async () => {
     const algo = await get<{ id: number }>("SELECT id FROM algorithm_versions WHERE project_id = ? ORDER BY id DESC LIMIT 1", seg.project_id);
     const runId = await insert(
-        "INSERT INTO search_runs (project_id, segment_id, etiqueta, algorithm_version_id, enfoque, pedidos, origen) VALUES (?, ?, ?, ?, ?, ?, 'busqueda')",
-        seg.project_id, segmentId, `Búsqueda ${new Date().toLocaleDateString("es-MX", { day: "2-digit", month: "short" })} · ${seg.nombre}${CANAL_ETIQUETA[canal]}${etiquetaPais}`, algo?.id ?? null, `${seg.nombre}${CANAL_ETIQUETA[canal]}${etiquetaPais}`, cuantos,
+        "INSERT INTO search_runs (project_id, segment_id, etiqueta, algorithm_version_id, enfoque, pedidos, origen, creado_por) VALUES (?, ?, ?, ?, ?, ?, 'busqueda', ?)",
+        seg.project_id, segmentId, `Búsqueda ${new Date().toLocaleDateString("es-MX", { day: "2-digit", month: "short" })} · ${seg.nombre}${CANAL_ETIQUETA[canal]}${etiquetaPais}`, algo?.id ?? null, `${seg.nombre}${CANAL_ETIQUETA[canal]}${etiquetaPais}`, cuantos, autor.id,
       );
-    const id = await insert("INSERT INTO jobs (project_id, tipo, search_run_id, presupuesto_json) VALUES (?, 'busqueda', ?, ?)",
-      seg.project_id, runId, JSON.stringify({ usd: presupuestoUsd, cuantos, segmentId, canal, pais, indicaciones: indicaciones.trim().slice(0, 2000), maxCandidatos: Math.ceil(cuantos * 2) }));
+    const id = await insert("INSERT INTO jobs (project_id, tipo, search_run_id, presupuesto_json, creado_por) VALUES (?, 'busqueda', ?, ?, ?)",
+      seg.project_id, runId, JSON.stringify({ usd: presupuestoUsd, cuantos, segmentId, canal, pais, indicaciones: indicaciones.trim().slice(0, 2000), maxCandidatos: Math.ceil(cuantos * 2) }), autor.id);
     await run("INSERT INTO job_steps (job_id, orden, tipo, clave) VALUES (?, 0, 'descubrir', 'descubrir')", id);
     await ensureRunTag(runId);
     return id;
   });
-  await audit("owner", "busqueda_iniciada", `job ${jobId}, segmento ${segmentId}, ${cuantos} sólidos, canal ${canal}, ${pais}, US$${presupuestoUsd}`);
+  await audit(autor, "busqueda_iniciada", `job ${jobId}, segmento ${segmentId}, ${cuantos} sólidos, canal ${canal}, ${pais}, US$${presupuestoUsd}`);
   if (!await startQueued()) await logActivity(jobId, `En cola: hay ${await maxSimultaneas()} búsquedas corriendo; empieza cuando termine una`);
   return jobId;
 }
@@ -186,11 +186,11 @@ async function startQueued(): Promise<boolean> {
 }
 
 /** Repite una búsqueda con los mismos parámetros; lo ya encontrado se excluye. */
-export async function repeatSearchJob(jobId: number) {
+export async function repeatSearchJob(autor: { id: number; correo: string }, jobId: number) {
   const j = await get<{ presupuesto_json: string }>("SELECT presupuesto_json FROM jobs WHERE id = ?", jobId);
   if (!j) throw new Error("Búsqueda no encontrada");
   const b = json<{ usd: number; cuantos: number; segmentId: number; canal?: CanalBusqueda; indicaciones?: string; pais?: string }>(j.presupuesto_json, { usd: 3, cuantos: 10, segmentId: 0 });
-  return startSearchJob(b.segmentId, b.cuantos, b.usd, b.canal ?? "correo", b.indicaciones ?? "", b.pais ?? "México");
+  return startSearchJob(autor, b.segmentId, b.cuantos, b.usd, b.canal ?? "correo", b.indicaciones ?? "", b.pais ?? "México");
 }
 
 export async function cancelJob(jobId: number) {
@@ -577,10 +577,10 @@ async function savePropsect(projectId: number, runId: number, segmentId: number,
     const orgId = await insert("INSERT INTO organizations (nombre, nombre_norm, dominios_json, ciudad, estado, pais, tipo) VALUES (?, ?, ?, ?, ?, ?, ?)",
         f.nombre, norm(f.nombre), JSON.stringify(dominios), f.ciudad, estado, f.pais || "MX", f.tipo);
     const pid = await insert(
-      `INSERT INTO prospects (project_id, organization_id, segment_id, search_run_id, ficha_json, atributos_json, score, score_detalle_json, score_version, lista, motivo_descarte, estado)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT MAX(id) FROM algorithm_versions WHERE project_id = ?), ?, ?, ?)`,
+      `INSERT INTO prospects (project_id, organization_id, segment_id, search_run_id, ficha_json, atributos_json, score, score_detalle_json, score_version, lista, motivo_descarte, estado, creado_por)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT MAX(id) FROM algorithm_versions WHERE project_id = ?), ?, ?, ?, (SELECT creado_por FROM search_runs WHERE id = ?))`,
       projectId, orgId, segmentId, runId, JSON.stringify(ficha), JSON.stringify(attrs), sc.score, JSON.stringify(sc.detalle), projectId, lista, motivoFinal,
-      lista === "descartado" ? "descartado" : "investigado",
+      lista === "descartado" ? "descartado" : "investigado", runId,
     );
     if (correo)
       await run("INSERT INTO contacts (organization_id, canal, valor, tipo_buzon, url_fuente, fecha_visto, mx_ok, estado) VALUES (?, 'correo', ?, ?, ?, date('now'), ?, ?)",

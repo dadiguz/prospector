@@ -26,10 +26,10 @@ export function runTagName(etiqueta: string): string {
 export async function ensureRunTag(runId: number): Promise<number> {
   const ex = await get<{ id: number }>("SELECT id FROM labels WHERE search_run_id = ?", runId);
   if (ex) return ex.id;
-  const r = (await get<{ project_id: number; etiqueta: string }>("SELECT project_id, etiqueta FROM search_runs WHERE id = ?", runId))!;
+  const r = (await get<{ project_id: number; etiqueta: string; creado_por: number | null }>("SELECT project_id, etiqueta, creado_por FROM search_runs WHERE id = ?", runId))!;
   let nombre = runTagName(r.etiqueta);
   if (await get("SELECT 1 FROM labels WHERE project_id = ? AND nombre = ?", r.project_id, nombre)) nombre = `${nombre} (${runId})`;
-  return await insert("INSERT INTO labels (project_id, nombre, tipo, color, search_run_id) VALUES (?, ?, 'sistema', ?, ?)", r.project_id, nombre, await nextColor(r.project_id), runId);
+  return await insert("INSERT INTO labels (project_id, nombre, tipo, color, search_run_id, creado_por) VALUES (?, ?, 'sistema', ?, ?, ?)", r.project_id, nombre, await nextColor(r.project_id), runId, r.creado_por);
 }
 
 /** Etiqueta cada prospecto con su búsqueda de origen (también el historial importado). Idempotente. */
@@ -51,11 +51,11 @@ export async function tagProspect(prospectId: number, labelId: number) {
   await run("INSERT OR IGNORE INTO label_links (label_id, prospect_id) VALUES (?, ?)", labelId, prospectId);
 }
 
-export async function userTag(projectId: number, nombre: string): Promise<number> {
+export async function userTag(projectId: number, nombre: string, creadoPor: number | null = null): Promise<number> {
   const n = nombre.trim().slice(0, 40);
   const ex = await get<{ id: number }>("SELECT id FROM labels WHERE project_id = ? AND nombre = ?", projectId, n);
   if (ex) return ex.id;
-  return await insert("INSERT INTO labels (project_id, nombre, tipo, color) VALUES (?, ?, 'usuario', ?)", projectId, n, await nextColor(projectId));
+  return await insert("INSERT INTO labels (project_id, nombre, tipo, color, creado_por) VALUES (?, ?, 'usuario', ?, ?)", projectId, n, await nextColor(projectId), creadoPor);
 }
 
 /** Etiquetas visibles del proyecto, las más recientes primero, con su número de prospectos. */

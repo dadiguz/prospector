@@ -1,5 +1,6 @@
 "use client";
 
+import { Avatar } from "./avatar";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -66,17 +67,12 @@ function Item({ href, icon, label, active, count, tone, onNavigate }: { href: st
   );
 }
 
-export type UsuarioSidebar = { nombre: string; correo: string; avatar: string | null };
+export type UsuarioSidebar = { id: number; nombre: string; correo: string; avatar: string | null };
 
 function Usuario({ usuario }: { usuario: UsuarioSidebar }) {
   return (
     <div className="flex items-center gap-2.5 px-3 pt-2">
-      {usuario.avatar ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={usuario.avatar} alt="" width={26} height={26} referrerPolicy="no-referrer" className="h-[26px] w-[26px] shrink-0 rounded-full" />
-      ) : (
-        <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full bg-[#e9e6dc] text-xs font-medium text-ink-2">{usuario.nombre.slice(0, 1).toUpperCase()}</span>
-      )}
+      <Avatar persona={usuario} size={26} />
       <span className="min-w-0 flex-1 truncate text-sm text-ink" title={usuario.correo}>{usuario.nombre}</span>
       <form action={salir}>
         <button type="submit" className="btn btn-quiet btn-sm btn-icon text-ink-3" aria-label="Salir" title="Salir">
