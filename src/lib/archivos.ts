@@ -12,7 +12,7 @@ const MIME: Record<string, string> = { ".pdf": "application/pdf", ".png": "image
 const mimeDe = (nombre: string) => MIME[path.extname(nombre).toLowerCase()] ?? "application/octet-stream";
 
 /** Importa una sola vez lo que había en disco (brochures/<id>/ y lotes/<id>/). */
-async function importarViejos() {
+export async function importarArchivosViejos() {
   if (await get("SELECT 1 FROM kv WHERE key = 'archivos_importados'")) return;
   await tx(async () => {
     // Otra llamada pudo importarlos mientras esta esperaba su turno.
@@ -45,14 +45,14 @@ export async function guardarArchivo(carpeta: string, nombre: string, datos: Buf
 }
 
 export async function leerArchivo(carpeta: string, nombre: string): Promise<{ datos: Buffer; mime: string; actualizado: string } | null> {
-  await importarViejos();
+  await importarArchivosViejos();
   const r = await get<{ datos: Uint8Array; mime: string; actualizado_en: string }>(
     "SELECT datos, mime, actualizado_en FROM archivos WHERE carpeta = ? AND nombre = ?", carpeta, nombre);
   return r ? { datos: Buffer.from(r.datos), mime: r.mime, actualizado: r.actualizado_en } : null;
 }
 
 export async function listarArchivos(carpeta: string): Promise<{ nombre: string; actualizado: string }[]> {
-  await importarViejos();
+  await importarArchivosViejos();
   return (await all<{ nombre: string; actualizado_en: string }>("SELECT nombre, actualizado_en FROM archivos WHERE carpeta = ? ORDER BY nombre", carpeta))
     .map((r) => ({ nombre: r.nombre, actualizado: r.actualizado_en }));
 }
