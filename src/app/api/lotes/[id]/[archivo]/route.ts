@@ -6,7 +6,7 @@ export async function GET(_: Request, ctx: RouteContext<"/api/lotes/[id]/[archiv
   await connection();
   const { id, archivo } = await ctx.params;
   if (!/^\d+$/.test(id) || !/^img-\d+\.jpg$/.test(archivo)) return new Response("No encontrado", { status: 404 });
-  const f = leerArchivo(carpetaLote(Number(id)), archivo);
+  const f = await leerArchivo(carpetaLote(Number(id)), archivo);
   if (!f) return new Response("No encontrado", { status: 404 });
   return new Response(new Uint8Array(f.datos), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=31536000, immutable" } });
 }

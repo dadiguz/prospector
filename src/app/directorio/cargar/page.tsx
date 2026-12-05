@@ -10,7 +10,7 @@ import { AgenteCarga } from "./agente";
 
 async function Contenido() {
   await connection();
-  const cargas = listarCargas().map((c) => ({ ...c, fecha: fechaCarga(c.creado_en) }));
+  const cargas = (await listarCargas()).map((c) => ({ ...c, fecha: fechaCarga(c.creado_en) }));
   return <ListaCargas cargas={cargas} />;
 }
 

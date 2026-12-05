@@ -224,7 +224,7 @@ function ProjectAssistant() {
           className="flex items-end gap-2 rounded-2xl border border-line-strong bg-surface py-2 pl-4 pr-2 shadow-lg focus-within:border-accent"
           onSubmit={(e) => {
             e.preventDefault();
-            enviar(texto);
+            void enviar(texto);
           }}
         >
           <Sparkles size={16} strokeWidth={1.6} className="mb-2 shrink-0 text-accent" aria-hidden />
@@ -237,7 +237,7 @@ function ProjectAssistant() {
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                enviar(texto);
+                void enviar(texto);
               }
             }}
             placeholder={pensando ? "Trabajando…" : "Pídele algo al asistente"}

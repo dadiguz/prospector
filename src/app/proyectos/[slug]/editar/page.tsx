@@ -10,7 +10,7 @@ async function EditarContent({ params }: PageProps<"/proyectos/[slug]/editar">) 
   if (!project) notFound();
   return (
     <>
-      <ProjectEditor title="Editar proyecto" initial={readProject(project.id)} existingSlug={project.slug} />
+      <ProjectEditor title="Editar proyecto" initial={await readProject(project.id)} existingSlug={project.slug} />
     </>
   );
 }

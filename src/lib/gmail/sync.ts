@@ -56,7 +56,7 @@ export async function syncReplies(projectId: number): Promise<SyncResult> {
   const hasKey = Boolean(await getSecret("anthropic_api_key"));
   const result: SyncResult = { revisados: 0, nuevas: {}, enRevision: 0, errores: [] };
 
-  const sent = all<{ id: number; para: string; gmail_thread_id: string | null; enviado_en: string; asunto: string; nombre: string }>(
+  const sent = await all<{ id: number; para: string; gmail_thread_id: string | null; enviado_en: string; asunto: string; nombre: string }>(
     `SELECT m.id, m.para, m.gmail_thread_id, m.enviado_en, m.asunto, o.nombre
      FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE p.project_id = ? AND m.estado = 'enviado' AND m.direccion = 'salida' AND m.para IS NOT NULL
@@ -70,7 +70,7 @@ export async function syncReplies(projectId: number): Promise<SyncResult> {
   let porDestinatario = new Map<string, string>();
   const sinHilo = sent.filter((s) => !s.gmail_thread_id);
   if (sinHilo.length) {
-    const p = get<{ nombre: string; config_json: string }>("SELECT nombre, config_json FROM projects WHERE id = ?", projectId)!;
+    const p = (await get<{ nombre: string; config_json: string }>("SELECT nombre, config_json FROM projects WHERE id = ?", projectId))!;
     const etiqueta = json<{ gmail?: { etiqueta?: string } }>(p.config_json, {}).gmail?.etiqueta ?? `Prospección/${p.nombre}`;
     const desde = sinHilo.map((s) => s.enviado_en.slice(0, 10)).sort()[0];
     const d = new Date(desde + "T00:00:00");
@@ -82,7 +82,7 @@ export async function syncReplies(projectId: number): Promise<SyncResult> {
   // Incremental: después de la primera revisión completa, solo se abren los hilos con mensajes nuevos.
   const histKey = `gmail_history:${me}:${projectId}`;
   const nuevoHistorial = await currentHistoryId();
-  const desdeHistorial = get<{ value: string }>("SELECT value FROM kv WHERE key = ?", histKey)?.value;
+  const desdeHistorial = (await get<{ value: string }>("SELECT value FROM kv WHERE key = ?", histKey))?.value;
   const cambios = desdeHistorial ? await threadsChangedSince(desdeHistorial) : null;
 
   for (const s of sent) {
@@ -94,7 +94,7 @@ export async function syncReplies(projectId: number): Promise<SyncResult> {
       }
       if (!threadId) continue;
       if (!s.gmail_thread_id) {
-        run("UPDATE messages SET gmail_thread_id = ? WHERE id = ?", threadId, s.id);
+        await run("UPDATE messages SET gmail_thread_id = ? WHERE id = ?", threadId, s.id);
       } else if (cambios && !cambios.threads.has(threadId)) {
         result.revisados++;
         continue; // sin mensajes nuevos desde la última revisión
@@ -102,15 +102,15 @@ export async function syncReplies(projectId: number): Promise<SyncResult> {
       const thread = await getThreadMeta(threadId);
       result.revisados++;
       // Respuestas ya registradas a mano o importadas: lo que llegó hasta ese día no se vuelve a contar.
-      const manual = get<{ f: string | null }>("SELECT MAX(fecha) f FROM reply_events WHERE message_id = ? AND gmail_message_id IS NULL", s.id)?.f;
+      const manual = (await get<{ f: string | null }>("SELECT MAX(fecha) f FROM reply_events WHERE message_id = ? AND gmail_message_id IS NULL", s.id))?.f;
       const corte = manual ? new Date(manual + "T23:59:59").getTime() + 24 * 3600_000 : 0;
 
       for (const m of thread.messages) {
         if (m.labelIds?.includes("SENT") || m.labelIds?.includes("DRAFT")) continue;
         if (addrOf(header(m, "From")) === me) continue;
-        if (get("SELECT 1 FROM gmail_seen WHERE gmail_message_id = ?", m.id) || get("SELECT 1 FROM reply_events WHERE gmail_message_id = ?", m.id)) continue;
+        if (await get("SELECT 1 FROM gmail_seen WHERE gmail_message_id = ?", m.id) || await get("SELECT 1 FROM reply_events WHERE gmail_message_id = ?", m.id)) continue;
         if (Number(m.internalDate) <= corte) {
-          run("INSERT OR IGNORE INTO gmail_seen (gmail_message_id, motivo) VALUES (?, 'ya registrada a mano')", m.id);
+          await run("INSERT OR IGNORE INTO gmail_seen (gmail_message_id, motivo) VALUES (?, 'ya registrada a mano')", m.id);
           continue;
         }
         const fecha = new Date(Number(m.internalDate)).toISOString().slice(0, 10);
@@ -142,7 +142,7 @@ export async function syncReplies(projectId: number): Promise<SyncResult> {
             c = { clasificacion: "otro", confianza: 0, resumen: texto.slice(0, 240), pide: "nada" };
           }
         }
-        recordReplyEvent({
+        await recordReplyEvent({
           messageId: s.id,
           clasificacion: c.clasificacion,
           resumen: c.resumen,
@@ -163,7 +163,7 @@ export async function syncReplies(projectId: number): Promise<SyncResult> {
     }
   }
   if (result.errores.length === 0)
-    run("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, actualizado_en = datetime('now')", histKey, nuevoHistorial);
-  audit(me, "sincronizar_respuestas", JSON.stringify(result.nuevas));
+    await run("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, actualizado_en = datetime('now')", histKey, nuevoHistorial);
+  await audit(me, "sincronizar_respuestas", JSON.stringify(result.nuevas));
   return result;
 }

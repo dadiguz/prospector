@@ -53,9 +53,9 @@ export function RunningPanel() {
         const firma = busquedas.map((b) => `${b.id}:${b.estado}`).join(",");
         if (antes && firma !== antes) router.refresh();
         antes = firma;
-        timer = setTimeout(cargar, busquedas.some((b) => ACTIVA.has(b.estado)) ? 4000 : 20000);
+        timer = setTimeout(() => void cargar(), busquedas.some((b) => ACTIVA.has(b.estado)) ? 4000 : 20000);
       } catch {
-        timer = setTimeout(cargar, 20000);
+        timer = setTimeout(() => void cargar(), 20000);
       }
     };
     void cargar();

@@ -43,16 +43,16 @@ async function RespuestasContent({ params, searchParams }: PageProps<"/proyectos
   const sp = await searchParams;
   const project = await getProject(slug);
   if (!project) notFound();
-  const tags = projectTags(project.id);
+  const tags = await projectTags(project.id);
   const tagId = tags.some((t) => String(t.id) === sp.tag) ? Number(sp.tag) : null;
   const lr = await listReplies(project.id, tagId);
   const q = typeof sp.q === "string" ? sp.q : "";
   const replies = q ? lr.replies.filter((r) => coincide(q, r.nombre, r.para, r.resumen, r.quien_respondio, r.tanda)) : lr.replies;
   const sinRespuesta = q ? lr.sinRespuesta.filter((s) => coincide(q, s.nombre, s.para, s.tanda)) : lr.sinRespuesta;
   const retomar = lr.retomar;
-  const desde = lastSeen(project.id, "respuestas");
+  const desde = await lastSeen(project.id, "respuestas");
   const nuevas = replies.filter((r) => esNuevo(r.creado_en, desde)).length;
-  const a = responseAnalysis(project.id);
+  const a = await responseAnalysis(project.id);
   const gmail = await gmailStatus();
   const sorted = [...replies].sort((x, y) => ORDER.indexOf(x.clasificacion) - ORDER.indexOf(y.clasificacion));
   const conRespuesta = sorted.filter((r) => r.clasificacion !== "rebote");
@@ -61,7 +61,9 @@ async function RespuestasContent({ params, searchParams }: PageProps<"/proyectos
   const filtro = FILTROS.some((f) => f.key === sp.filtro) ? (sp.filtro as string) : "todas";
   const clases = FILTROS.find((f) => f.key === filtro)!.clases;
   const visibles = filtro === "todas" ? conRespuesta : conRespuesta.filter((r) => clases.includes(r.clasificacion));
-  const diasSeg = readSettings().diasSeguimiento;
+  const brochures = new Map<number, Awaited<ReturnType<typeof brochureListo>>>();
+  for (const r of visibles) brochures.set(r.id, await brochureListo(r.prospect_id));
+  const diasSeg = (await readSettings()).diasSeguimiento;
   const toca = sinRespuesta.filter((s) => s.dias >= diasSeg);
   const conteo: Record<Vista, number> = { con: conRespuesta.length, seguir: toca.length, sin: sinRespuesta.length, rebotes: rebotes.length };
   const itemSin = (s: (typeof sinRespuesta)[number]) => (
@@ -135,7 +137,7 @@ async function RespuestasContent({ params, searchParams }: PageProps<"/proyectos
               {visibles.map((r) => {
                 const l = CLASIF_LABEL[r.clasificacion] ?? CLASIF_LABEL.otro;
                 const nueva = esNuevo(r.creado_en, desde);
-                const bro = brochureListo(r.prospect_id);
+                const bro = brochures.get(r.id)!;
                 return (
                   <li key={r.id} className={`card p-5 ${nueva ? "border-accent bg-accent-soft/20" : ""}`}>
                     <div className="flex flex-wrap items-start justify-between gap-3">

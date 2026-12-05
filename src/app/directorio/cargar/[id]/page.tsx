@@ -10,14 +10,14 @@ import { AgenteCarga } from "../agente";
 async function Contenido({ params }: { params: Promise<{ id: string }> }) {
   await connection();
   const { id } = await params;
-  const c = leerCarga(Number(id));
+  const c = await leerCarga(Number(id));
   if (!c) notFound();
   const { id: cid, titulo, archivos, creado_en, ...estado } = c;
   return (
     <Cargar
       key={`${cid}:${estado.registros.length}`}
       agente={<AgenteCarga cargaId={cid} />}
-      proyectos={proyectosOpcion()}
+      proyectos={await proyectosOpcion()}
       carga={{ id: cid, titulo, archivos, fecha: fechaCarga(creado_en) }}
       estadoInicial={JSON.parse(JSON.stringify(estado))}
     />

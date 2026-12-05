@@ -106,8 +106,9 @@ export function ProjectEditor({ initial, existingSlug, title }: { initial: Proje
         window.dispatchEvent(new CustomEvent("proyecto:estado", { detail: false }));
       }
     };
-    window.addEventListener("proyecto:generar", onGenerar);
-    return () => window.removeEventListener("proyecto:generar", onGenerar);
+    const escuchar = (e: Event) => void onGenerar(e);
+    window.addEventListener("proyecto:generar", escuchar);
+    return () => window.removeEventListener("proyecto:generar", escuchar);
   }, [existingSlug]);
   const set = <K extends keyof ProjectDoc>(k: K, v: ProjectDoc[K]) => setD((x) => ({ ...x, [k]: v }));
 

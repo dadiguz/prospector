@@ -4,7 +4,7 @@ import { all, json } from "@/lib/db";
 /** Búsquedas en curso o en cola (todas los proyectos) y las que terminaron hace poco, para el panel lateral. */
 export async function GET() {
   await connection(); // siempre al momento: nunca se prerenderiza
-  const rows = all<{
+  const rows = await all<{
     id: number; estado: string; mensaje: string | null; actividad_json: string; presupuesto_json: string; creado_en: string; actualizado_en: string;
     proyecto: string; slug: string; tag_id: number | null; tag_nombre: string | null; tag_color: string | null;
     pasos: number; hechos: number; costo: number; encontrados: number;

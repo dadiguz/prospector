@@ -16,10 +16,10 @@ async function AjustesContent({ searchParams }: PageProps<"/ajustes">) {
   await io();
   const gmail = await gmailStatus();
   const gmailMsg = typeof sp.gmail === "string" ? sp.gmail : null;
-  const profile = readProfile();
-  const settings = readSettings();
+  const profile = await readProfile();
+  const settings = await readSettings();
   const key = await getSecret("anthropic_api_key");
-  const uso = all<{ modelo: string; llamadas: number; costo: number }>(
+  const uso = await all<{ modelo: string; llamadas: number; costo: number }>(
     "SELECT modelo, COUNT(*) llamadas, SUM(costo_usd) costo FROM usage_log WHERE fecha >= date('now','-30 day') GROUP BY modelo ORDER BY costo DESC",
   );
 

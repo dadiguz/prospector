@@ -8,7 +8,7 @@ import { proyectosOpcion } from "../proyectos";
 
 async function Contenido() {
   await connection();
-  return <Cargar proyectos={proyectosOpcion()} />;
+  return <Cargar proyectos={await proyectosOpcion()} />;
 }
 
 export default function NuevaCarga() {

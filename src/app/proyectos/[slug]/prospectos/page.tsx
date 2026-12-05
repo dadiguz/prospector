@@ -51,7 +51,7 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
   const sp = await searchParams;
   const project = await getProject(slug);
   if (!project) notFound();
-  const tags = projectTags(project.id);
+  const tags = await projectTags(project.id);
   const tagId = tags.some((t) => String(t.id) === sp.tag) ? Number(sp.tag) : null;
   const todos = sp.todos === "1";
   const canal: Canal | null = sp.canal === "correo" || sp.canal === "whatsapp" ? sp.canal : null;
@@ -69,8 +69,8 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
         return coincide(q, r.nombre, r.ciudad, r.estado_mx, r.correo, r.whatsapp, r.etiqueta, String(f.tipo ?? ""), String(f.sitio_web ?? ""), String(f.vimos ?? f.observacion ?? ""));
       })
     : todas;
-  const tagMap = tagsByProspect(rows.map((r) => r.id));
-  const desde = lastSeen(project.id, "prospectos");
+  const tagMap = await tagsByProspect(rows.map((r) => r.id));
+  const desde = await lastSeen(project.id, "prospectos");
   const nuevos = rows.filter((r) => esNuevo(r.creado_en, desde)).length;
   const qs = (o: { lista?: string; todos?: boolean; tag?: number | null; canal?: Canal | null }) => {
     const p = new URLSearchParams();
@@ -83,11 +83,11 @@ async function ProspectosContent({ params, searchParams }: PageProps<"/proyectos
     if (q) p.set("q", q);
     return `?${p}`;
   };
-  const profile = readProfile();
-  const waTpl = get<{ cuerpo: string }>("SELECT cuerpo FROM templates WHERE project_id = ? AND canal = 'whatsapp' LIMIT 1", project.id)?.cuerpo;
+  const profile = await readProfile();
+  const waTpl = (await get<{ cuerpo: string }>("SELECT cuerpo FROM templates WHERE project_id = ? AND canal = 'whatsapp' LIMIT 1", project.id))?.cuerpo;
   const ids = rows.map((r) => r.id);
   const evidence = ids.length
-    ? all<{ prospect_id: number; url: string; que_demuestra: string; cita: string | null; tipo: string }>(
+    ? await all<{ prospect_id: number; url: string; que_demuestra: string; cita: string | null; tipo: string }>(
         `SELECT prospect_id, url, que_demuestra, cita, tipo FROM evidence WHERE prospect_id IN (${ids.map(() => "?").join(",")})`, ...ids)
     : [];
 

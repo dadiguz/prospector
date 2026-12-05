@@ -97,7 +97,7 @@ export async function getSecret(name: SecretName): Promise<string | null> {
   if (env) return env;
   const key = appKey();
   if (key) {
-    const guardado = get<{ value: string }>("SELECT value FROM kv WHERE key = ?", kvKey(name))?.value;
+    const guardado = (await get<{ value: string }>("SELECT value FROM kv WHERE key = ?", kvKey(name)))?.value;
     if (guardado) return descifrar(key, guardado);
     return null;
   }
@@ -113,7 +113,7 @@ export function dondeSecreto(name: SecretName): DondeSecreto | null {
 export async function setSecret(name: SecretName, value: string): Promise<DondeSecreto> {
   const key = appKey();
   if (key) {
-    run(
+    await run(
       "INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, actualizado_en = datetime('now')",
       kvKey(name), cifrar(key, value),
     );
@@ -139,7 +139,7 @@ export async function setSecret(name: SecretName, value: string): Promise<DondeS
 
 export async function deleteSecret(name: SecretName) {
   if (appKey()) {
-    run("DELETE FROM kv WHERE key = ?", kvKey(name));
+    await run("DELETE FROM kv WHERE key = ?", kvKey(name));
     return;
   }
   const Entry = await keyring();

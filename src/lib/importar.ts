@@ -56,7 +56,7 @@ function validarBase(archivo: string) {
   }
 }
 
-export function importarTodo(zip: Buffer): { prospectos: number; respaldo: string } {
+export async function importarTodo(zip: Buffer): Promise<{ prospectos: number; respaldo: string }> {
   const entradas = leerZip(zip);
   const base = entradas.get("prospector.db");
   if (!base || base.subarray(0, 16).toString("latin1") !== "SQLite format 3\0") {
@@ -86,7 +86,7 @@ export function importarTodo(zip: Buffer): { prospectos: number; respaldo: strin
   const respaldos = path.join(dir, "respaldos");
   fs.mkdirSync(respaldos, { recursive: true });
   const respaldo = path.join(respaldos, `antes-de-importar-${new Date().toISOString().replace(/[:.]/g, "-")}.zip`);
-  fs.writeFileSync(respaldo, exportarTodo(), { mode: 0o600 });
+  fs.writeFileSync(respaldo, await exportarTodo(), { mode: 0o600 });
 
   // Cambio de base: síncrono, sin otra petición en medio.
   closeDb();
@@ -101,6 +101,6 @@ export function importarTodo(zip: Buffer): { prospectos: number; respaldo: strin
     fs.writeFileSync(destino, datos);
   }
 
-  const n = get<{ c: number }>("SELECT COUNT(*) c FROM prospects")?.c ?? 0;
+  const n = (await get<{ c: number }>("SELECT COUNT(*) c FROM prospects"))?.c ?? 0;
   return { prospectos: n, respaldo };
 }

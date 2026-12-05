@@ -8,7 +8,7 @@ async function NuevoContent() {
   await io();
   return (
     <>
-      <ProjectEditor title="Nuevo proyecto" initial={{ ...emptyDoc(), empresa: readProfile()?.empresa ?? "" }} existingSlug={null} />
+      <ProjectEditor title="Nuevo proyecto" initial={{ ...emptyDoc(), empresa: (await readProfile())?.empresa ?? "" }} existingSlug={null} />
     </>
   );
 }

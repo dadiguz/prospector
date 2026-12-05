@@ -6,7 +6,7 @@ import { ProfileForm } from "../ajustes/profile-form";
 
 async function BienvenidaContent() {
   await io();
-  const profile = readProfile();
+  const profile = await readProfile();
   return (
     <div className="max-w-xl">
       <PageTitle>

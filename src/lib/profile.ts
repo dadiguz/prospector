@@ -11,13 +11,13 @@ export const ProfileSchema = z.object({
 });
 export type Profile = z.infer<typeof ProfileSchema>;
 
-export function readProfile(): Profile | null {
-  const p = ProfileSchema.safeParse(kvJson("perfil", "perfil.json"));
+export async function readProfile(): Promise<Profile | null> {
+  const p = ProfileSchema.safeParse(await kvJson("perfil", "perfil.json"));
   return p.success ? p.data : null;
 }
 
-export function writeProfile(p: Profile) {
-  kvSet("perfil", JSON.stringify(p));
+export async function writeProfile(p: Profile) {
+  await kvSet("perfil", JSON.stringify(p));
 }
 
 /** Ajustes no secretos: presupuesto, tope diario, modelos por nivel. */
@@ -38,11 +38,11 @@ export const SettingsSchema = z.object({
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
-export function readSettings(): Settings {
-  const s = SettingsSchema.safeParse(kvJson("ajustes", "ajustes.json") ?? {});
+export async function readSettings(): Promise<Settings> {
+  const s = SettingsSchema.safeParse(await kvJson("ajustes", "ajustes.json") ?? {});
   return s.success ? s.data : SettingsSchema.parse({});
 }
 
-export function writeSettings(s: Settings) {
-  kvSet("ajustes", JSON.stringify(s));
+export async function writeSettings(s: Settings) {
+  await kvSet("ajustes", JSON.stringify(s));
 }

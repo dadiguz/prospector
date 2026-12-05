@@ -28,8 +28,8 @@ function classify(rows: MsgRow[]) {
   return { enviados, entregados: enviados - rebotes, positivos, negativos, auto, rebotes };
 }
 
-export function responseAnalysis(projectId: number) {
-  const rows = all<MsgRow>(
+export async function responseAnalysis(projectId: number) {
+  const rows = await all<MsgRow>(
     `SELECT m.id, m.tanda, m.enviado_en, m.con_enlaces, p.atributos_json,
        (SELECT r.clasificacion FROM reply_events r WHERE r.message_id = m.id ORDER BY
           CASE r.clasificacion WHEN 'interesado' THEN 0 WHEN 'acuse' THEN 1 WHEN 'rebote' THEN 2 ELSE 3 END LIMIT 1) clasif,
@@ -51,7 +51,7 @@ export function responseAnalysis(projectId: number) {
     return { tanda, ...classify(rs), dias, fresca: dias < 7 };
   });
 
-  const weights = currentWeights(projectId);
+  const weights = await currentWeights(projectId);
   const delivered = rows.filter((r) => r.clasif !== "rebote");
   const atributos: AttrRow[] = [];
   for (const w of weights) {

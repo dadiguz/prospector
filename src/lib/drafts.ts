@@ -7,8 +7,8 @@ import type { Profile } from "./profile";
 
 /** Generación de borradores desde la plantilla del segmento (sección 6). */
 
-export function validatorContext(projectId: number, ficha?: Record<string, unknown>): ValidatorContext {
-  const facts = all<{ afirmacion: string; tipo: string; terminos_json: string }>(
+export async function validatorContext(projectId: number, ficha?: Record<string, unknown>): Promise<ValidatorContext> {
+  const facts = await all<{ afirmacion: string; tipo: string; terminos_json: string }>(
     "SELECT afirmacion, tipo, terminos_json FROM product_facts WHERE project_id = ?", projectId);
   const pick = (t: string) => facts.filter((f) => f.tipo === t).map((f) => ({ afirmacion: f.afirmacion, terminos: json<string[]>(f.terminos_json, []) }));
   const suposiciones = Object.values(ficha ?? {})
@@ -86,22 +86,22 @@ export function stripMissing(asunto: string, cuerpo: string, nombreProspecto?: s
   return { asunto: a, cuerpo: parrafos.filter((p) => p.trim()).join("\n\n"), quitadas };
 }
 
-export function buildDraft(prospectId: number, profile: Profile, opts: { sinVariables?: boolean } = {}) {
-  const p = get<{ project_id: number; ficha_json: string; organization_id: number; nombre: string; segment_id: number | null }>(
+export async function buildDraft(prospectId: number, profile: Profile, opts: { sinVariables?: boolean } = {}) {
+  const p = await get<{ project_id: number; ficha_json: string; organization_id: number; nombre: string; segment_id: number | null }>(
     `SELECT p.project_id, p.ficha_json, p.organization_id, o.nombre, p.segment_id FROM prospects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = ?`,
     prospectId,
   );
   if (!p) throw new Error("Prospecto no encontrado");
   const ficha = json<Record<string, unknown>>(p.ficha_json, {});
   const tpl =
-    get<{ id: number; version: number; asunto: string; cuerpo: string }>(
+    await get<{ id: number; version: number; asunto: string; cuerpo: string }>(
       `SELECT t.id, t.version, t.asunto, t.cuerpo FROM templates t
        WHERE t.project_id = ? AND t.canal = 'correo' AND t.estado = 'activa'
        ORDER BY (t.id = (SELECT template_id FROM segments WHERE id = ?)) DESC, t.id LIMIT 1`,
       p.project_id, p.segment_id ?? -1,
     ) ?? null;
   if (!tpl) throw new Error("El proyecto no tiene plantilla de correo");
-  const hook = get<{ formula: string; multiplicador: number; redondeo: number }>(
+  const hook = await get<{ formula: string; multiplicador: number; redondeo: number }>(
     "SELECT formula, multiplicador, redondeo FROM hooks WHERE project_id = ? ORDER BY id LIMIT 1", p.project_id);
 
   const price = firstPrice(ficha.precio ?? ficha.precios);
@@ -125,13 +125,13 @@ export function buildDraft(prospectId: number, profile: Profile, opts: { sinVari
   let asunto = typeof ficha.asunto === "string" && ficha.asunto ? ficha.asunto : render(tpl.asunto, vars);
   let cuerpo = render(tpl.cuerpo, vars).replace(/\n{3,}/g, "\n\n");
   if (opts.sinVariables) ({ asunto, cuerpo } = stripMissing(asunto, cuerpo, p.nombre));
-  const issues = validateEmail(asunto, cuerpo, validatorContext(p.project_id, ficha));
+  const issues = validateEmail(asunto, cuerpo, await validatorContext(p.project_id, ficha));
 
   const para =
-    get<{ valor: string }>(
+    (await get<{ valor: string }>(
       "SELECT valor FROM contacts WHERE organization_id = ? AND canal = 'correo' AND estado = 'valido' ORDER BY (tipo_buzon = 'nominal') DESC, id LIMIT 1",
       p.organization_id,
-    )?.valor ?? null;
+    ))?.valor ?? null;
   return { asunto, cuerpo, para, issues, templateId: tpl.id, templateVersion: tpl.version };
 }
 
@@ -139,14 +139,14 @@ export function buildDraft(prospectId: number, profile: Profile, opts: { sinVari
  * Comprobación de duplicados y supresión (secciones 3.4 y 5.3): por correo y por dominio,
  * en todos los proyectos. Devuelve el motivo si no se debe escribir.
  */
-export function contactBlocker(email: string, projectId: number, prospectId?: number): string | null {
+export async function contactBlocker(email: string, projectId: number, prospectId?: number): Promise<string | null> {
   const e = email.toLowerCase();
   const d = domainOf(e);
-  const sup = get<{ motivo: string }>(
+  const sup = await get<{ motivo: string }>(
     `SELECT motivo FROM suppression_list WHERE (valor = ? OR (tipo = 'dominio' AND valor = ?))
        AND (alcance = 'global' OR project_id = ?) LIMIT 1`, e, d, projectId);
   if (sup) return `En la lista de supresión (${sup.motivo}).`;
-  const prev = get<{ nombre: string; tanda: string | null }>(
+  const prev = await get<{ nombre: string; tanda: string | null }>(
     `SELECT o.nombre, m.tanda FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE m.estado = 'enviado' AND m.direccion = 'salida' AND (lower(m.para) = ? ${isFreeMail(d) ? "" : "OR lower(m.para) LIKE ?"})
        AND (? IS NULL OR m.prospect_id <> ?)

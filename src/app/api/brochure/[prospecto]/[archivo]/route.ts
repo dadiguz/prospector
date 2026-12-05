@@ -8,9 +8,9 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/brochure/[pr
   const { prospecto, archivo } = await ctx.params;
   const id = Number(prospecto);
   if (!Number.isInteger(id) || !/^(brochure\.pdf|pagina-[1-6]\.png)$/.test(archivo)) return new Response("No encontrado", { status: 404 });
-  const f = leerArchivo(carpetaBrochure(id), archivo);
+  const f = await leerArchivo(carpetaBrochure(id), archivo);
   if (!f) return new Response("No encontrado", { status: 404 });
-  const org = get<{ nombre: string }>("SELECT o.nombre FROM prospects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = ?", id);
+  const org = await get<{ nombre: string }>("SELECT o.nombre FROM prospects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = ?", id);
   const base = (org?.nombre ?? "brochure").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
   const pdf = archivo.endsWith(".pdf");
   const nombre = pdf ? `${base}.pdf` : `${base}-${archivo}`;

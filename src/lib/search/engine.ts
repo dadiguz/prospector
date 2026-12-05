@@ -1,6 +1,6 @@
 import dns from "node:dns/promises";
 import { z } from "zod";
-import { all, audit, get, json, run, tx } from "../db";
+import { all, audit, get, json, insert, run, tx } from "../db";
 import { extract, research, PausedError, NoApiKeyError } from "../llm";
 import { getSecret } from "../secrets";
 import { readSettings } from "../profile";
@@ -78,13 +78,13 @@ function fichaSchema(weights: Weight[]) {
 }
 type FichaT = z.infer<ReturnType<typeof fichaSchema>> & { atributos: Record<string, boolean> };
 
-function projectContext(projectId: number, segmentId: number, pais = "México") {
-  const p = get<{ nombre: string; propuesta_valor: string; config_json: string }>("SELECT nombre, propuesta_valor, config_json FROM projects WHERE id = ?", projectId)!;
-  const seg = get<{ nombre: string; definicion: string; consultas_json: string }>("SELECT nombre, definicion, consultas_json FROM segments WHERE id = ?", segmentId)!;
-  const weights: Weight[] = currentWeights(projectId);
-  const dq = all<{ regla: string; tipo: string }>("SELECT regla, tipo FROM disqualifiers WHERE project_id = ?", projectId);
-  const terr = get<{ excluidos_json: string; excepciones_json: string }>("SELECT excluidos_json, excepciones_json FROM territories WHERE project_id = ? ORDER BY id DESC LIMIT 1", projectId);
-  const blocked = all<{ host: string }>("SELECT host FROM blocked_hosts").map((b) => b.host);
+async function projectContext(projectId: number, segmentId: number, pais = "México") {
+  const p = (await get<{ nombre: string; propuesta_valor: string; config_json: string }>("SELECT nombre, propuesta_valor, config_json FROM projects WHERE id = ?", projectId))!;
+  const seg = (await get<{ nombre: string; definicion: string; consultas_json: string }>("SELECT nombre, definicion, consultas_json FROM segments WHERE id = ?", segmentId))!;
+  const weights: Weight[] = await currentWeights(projectId);
+  const dq = await all<{ regla: string; tipo: string }>("SELECT regla, tipo FROM disqualifiers WHERE project_id = ?", projectId);
+  const terr = await get<{ excluidos_json: string; excepciones_json: string }>("SELECT excluidos_json, excepciones_json FROM territories WHERE project_id = ? ORDER BY id DESC LIMIT 1", projectId);
+  const blocked = (await all<{ host: string }>("SELECT host FROM blocked_hosts")).map((b) => b.host);
   const cfg = json<Record<string, unknown>>(p.config_json, {});
   return {
     p, seg, weights, dq, blocked, cfg,
@@ -142,43 +142,40 @@ export async function startSearchJob(segmentId: number, cuantos: number, presupu
   const pais = paisValido(paisPedido);
   const etiquetaPais = esMexico(pais) ? "" : ` · ${pais}`;
   if (!(await getSecret("anthropic_api_key"))) throw new NoApiKeyError();
-  const seg = get<{ project_id: number; nombre: string }>("SELECT project_id, nombre FROM segments WHERE id = ?", segmentId);
+  const seg = await get<{ project_id: number; nombre: string }>("SELECT project_id, nombre FROM segments WHERE id = ?", segmentId);
   if (!seg) throw new Error("Segmento no encontrado");
-  const jobId = tx(() => {
-    const algo = get<{ id: number }>("SELECT id FROM algorithm_versions WHERE project_id = ? ORDER BY id DESC LIMIT 1", seg.project_id);
-    const runId = Number(
-      run(
+  const jobId = await tx(async () => {
+    const algo = await get<{ id: number }>("SELECT id FROM algorithm_versions WHERE project_id = ? ORDER BY id DESC LIMIT 1", seg.project_id);
+    const runId = await insert(
         "INSERT INTO search_runs (project_id, segment_id, etiqueta, algorithm_version_id, enfoque, pedidos, origen) VALUES (?, ?, ?, ?, ?, ?, 'busqueda')",
         seg.project_id, segmentId, `Búsqueda ${new Date().toLocaleDateString("es-MX", { day: "2-digit", month: "short" })} · ${seg.nombre}${CANAL_ETIQUETA[canal]}${etiquetaPais}`, algo?.id ?? null, `${seg.nombre}${CANAL_ETIQUETA[canal]}${etiquetaPais}`, cuantos,
-      ).lastInsertRowid,
-    );
-    const id = Number(
-      run("INSERT INTO jobs (project_id, tipo, search_run_id, presupuesto_json) VALUES (?, 'busqueda', ?, ?)",
-        seg.project_id, runId, JSON.stringify({ usd: presupuestoUsd, cuantos, segmentId, canal, pais, indicaciones: indicaciones.trim().slice(0, 2000), maxCandidatos: Math.ceil(cuantos * 2) })).lastInsertRowid,
-    );
-    run("INSERT INTO job_steps (job_id, orden, tipo, clave) VALUES (?, 0, 'descubrir', 'descubrir')", id);
-    ensureRunTag(runId);
+      );
+    const id = await insert("INSERT INTO jobs (project_id, tipo, search_run_id, presupuesto_json) VALUES (?, 'busqueda', ?, ?)",
+      seg.project_id, runId, JSON.stringify({ usd: presupuestoUsd, cuantos, segmentId, canal, pais, indicaciones: indicaciones.trim().slice(0, 2000), maxCandidatos: Math.ceil(cuantos * 2) }));
+    await run("INSERT INTO job_steps (job_id, orden, tipo, clave) VALUES (?, 0, 'descubrir', 'descubrir')", id);
+    await ensureRunTag(runId);
     return id;
   });
-  audit("owner", "busqueda_iniciada", `job ${jobId}, segmento ${segmentId}, ${cuantos} sólidos, canal ${canal}, ${pais}, US$${presupuestoUsd}`);
-  if (!startQueued()) logActivity(jobId, `En cola: hay ${maxSimultaneas()} búsquedas corriendo; empieza cuando termine una`);
+  await audit("owner", "busqueda_iniciada", `job ${jobId}, segmento ${segmentId}, ${cuantos} sólidos, canal ${canal}, ${pais}, US$${presupuestoUsd}`);
+  if (!await startQueued()) await logActivity(jobId, `En cola: hay ${await maxSimultaneas()} búsquedas corriendo; empieza cuando termine una`);
   return jobId;
 }
 
 /* ---------- Varias búsquedas a la vez ---------- */
 
-const maxSimultaneas = () => readSettings().busquedasSimultaneas;
-const corriendo = () => get<{ c: number }>("SELECT COUNT(*) c FROM jobs WHERE estado = 'en_curso'")!.c;
+const maxSimultaneas = async () => (await readSettings()).busquedasSimultaneas;
+const corriendo = async () => (await get<{ c: number }>("SELECT COUNT(*) c FROM jobs WHERE estado = 'en_curso'"))!.c;
 
 /**
  * Arranca búsquedas en cola mientras haya lugar (límite en Ajustes). Devuelve true si arrancó alguna.
- * runJob marca el job como en curso antes de su primer await, así que el conteo se actualiza al instante.
+ * runJob mete el job en `running` antes de su primer await; como la marca "en_curso" en la base llega
+ * después, se cuenta lo mayor de las dos para no arrancar de más.
  */
-function startQueued(): boolean {
+async function startQueued(): Promise<boolean> {
   let arranco = false;
   for (;;) {
-    if (corriendo() >= maxSimultaneas()) return arranco;
-    const sig = get<{ id: number }>(
+    if (Math.max(await corriendo(), running.size) >= await maxSimultaneas()) return arranco;
+    const sig = await get<{ id: number }>(
       "SELECT id FROM jobs WHERE estado = 'pendiente' AND (reanudar_despues IS NULL OR reanudar_despues <= ?) ORDER BY id LIMIT 1",
       new Date().toISOString(),
     );
@@ -190,43 +187,58 @@ function startQueued(): boolean {
 
 /** Repite una búsqueda con los mismos parámetros; lo ya encontrado se excluye. */
 export async function repeatSearchJob(jobId: number) {
-  const j = get<{ presupuesto_json: string }>("SELECT presupuesto_json FROM jobs WHERE id = ?", jobId);
+  const j = await get<{ presupuesto_json: string }>("SELECT presupuesto_json FROM jobs WHERE id = ?", jobId);
   if (!j) throw new Error("Búsqueda no encontrada");
   const b = json<{ usd: number; cuantos: number; segmentId: number; canal?: CanalBusqueda; indicaciones?: string; pais?: string }>(j.presupuesto_json, { usd: 3, cuantos: 10, segmentId: 0 });
   return startSearchJob(b.segmentId, b.cuantos, b.usd, b.canal ?? "correo", b.indicaciones ?? "", b.pais ?? "México");
 }
 
-export function cancelJob(jobId: number) {
-  run("UPDATE jobs SET estado = 'cancelado', mensaje = 'Cancelada por el usuario', actualizado_en = datetime('now') WHERE id = ? AND estado IN ('pendiente','en_curso','en_pausa')", jobId);
-  run("UPDATE job_steps SET estado = 'omitido' WHERE job_id = ? AND estado IN ('pendiente','en_pausa')", jobId);
+export async function cancelJob(jobId: number) {
+  await run("UPDATE jobs SET estado = 'cancelado', mensaje = 'Cancelada por el usuario', actualizado_en = datetime('now') WHERE id = ? AND estado IN ('pendiente','en_curso','en_pausa')", jobId);
+  await run("UPDATE job_steps SET estado = 'omitido' WHERE job_id = ? AND estado IN ('pendiente','en_pausa')", jobId);
   clearTimeout(timers.get(jobId));
-  startQueued();
+  await startQueued();
 }
 
 /** Al arrancar: retoma lo que quedó a medias (nada que esté "hecho" se repite), respetando el límite de simultáneas. */
-export function resumeJobs() {
-  const jobs = all<{ id: number; estado: string; reanudar_despues: string | null }>("SELECT id, estado, reanudar_despues FROM jobs WHERE estado IN ('pendiente','en_curso','en_pausa')");
+export async function resumeJobs() {
+  const jobs = await all<{ id: number; estado: string; reanudar_despues: string | null }>("SELECT id, estado, reanudar_despues FROM jobs WHERE estado IN ('pendiente','en_curso','en_pausa')");
   for (const j of jobs) {
-    run("UPDATE job_steps SET estado = 'pendiente' WHERE job_id = ? AND estado IN ('en_curso','en_pausa')", j.id);
+    await run("UPDATE job_steps SET estado = 'pendiente' WHERE job_id = ? AND estado IN ('en_curso','en_pausa')", j.id);
     if (j.estado === "en_pausa" && j.reanudar_despues) {
       schedule(j.id, Math.max(0, new Date(j.reanudar_despues).getTime() - Date.now()));
     } else {
-      run("UPDATE jobs SET estado = 'pendiente' WHERE id = ?", j.id);
+      await run("UPDATE jobs SET estado = 'pendiente' WHERE id = ?", j.id);
     }
   }
-  startQueued();
+  await startQueued();
 }
 
-/** Bitácora en vivo del job: las últimas líneas de lo que está haciendo (para la pantalla). */
-export function logActivity(jobId: number, texto: string) {
-  const prev = json<{ t: string; texto: string }[]>(get<{ a: string }>("SELECT actividad_json a FROM jobs WHERE id = ?", jobId)?.a, []);
+/**
+ * Bitácora en vivo del job: las últimas líneas de lo que está haciendo (para la pantalla).
+ * Lee y reescribe la fila: las llamadas se encolan para que dos avisos seguidos no se pisen.
+ */
+let colaActividad: Promise<void> = Promise.resolve();
+export function logActivity(jobId: number, texto: string): Promise<void> {
+  const p = colaActividad.then(() => escribirActividad(jobId, texto));
+  colaActividad = p.catch(() => {});
+  return p;
+}
+
+/** Aviso en vivo desde el stream del modelo: no se espera; si falla solo se anota en consola. */
+function avisarActividad(jobId: number, texto: string) {
+  logActivity(jobId, texto).catch((e) => console.error(e));
+}
+
+async function escribirActividad(jobId: number, texto: string) {
+  const prev = json<{ t: string; texto: string }[]>((await get<{ a: string }>("SELECT actividad_json a FROM jobs WHERE id = ?", jobId))?.a, []);
   const all = [...prev, { t: new Date().toISOString(), texto }];
   // Se guardan las últimas 8 líneas, pero nunca se pierde la del paso actual.
   const esPaso = (x: string) => /^(Investigando a|Buscando candidatos)/.test(x);
   const paso = [...all].reverse().find((a) => esPaso(a.texto));
   const resto = all.filter((a) => a !== paso).slice(-7);
   const next = paso ? [...resto, paso].sort((x, y) => x.t.localeCompare(y.t)) : resto;
-  run("UPDATE jobs SET actividad_json = ?, actualizado_en = datetime('now') WHERE id = ?", JSON.stringify(next), jobId);
+  await run("UPDATE jobs SET actividad_json = ?, actualizado_en = datetime('now') WHERE id = ?", JSON.stringify(next), jobId);
 }
 
 function schedule(jobId: number, ms: number) {
@@ -234,85 +246,85 @@ function schedule(jobId: number, ms: number) {
   timers.set(jobId, setTimeout(() => void runJob(jobId), ms));
 }
 
-function finish(jobId: number, estado: "hecho" | "fallo", mensaje: string) {
-  run("UPDATE job_steps SET estado = 'omitido' WHERE job_id = ? AND estado = 'pendiente'", jobId);
-  run("UPDATE jobs SET estado = ?, mensaje = ?, actualizado_en = datetime('now') WHERE id = ?", estado, mensaje, jobId);
+async function finish(jobId: number, estado: "hecho" | "fallo", mensaje: string) {
+  await run("UPDATE job_steps SET estado = 'omitido' WHERE job_id = ? AND estado = 'pendiente'", jobId);
+  await run("UPDATE jobs SET estado = ?, mensaje = ?, actualizado_en = datetime('now') WHERE id = ?", estado, mensaje, jobId);
   // Al liberar un lugar, la siguiente de la cola arranca (después de que este job salga del set de "corriendo").
-  setTimeout(startQueued, 0);
+  setTimeout(() => void startQueued(), 0);
 }
 
 async function runJob(jobId: number) {
   if (running.has(jobId)) return;
   running.add(jobId);
   try {
-    run("UPDATE jobs SET estado = 'en_curso', reanudar_despues = NULL, actualizado_en = datetime('now') WHERE id = ? AND estado IN ('pendiente','en_pausa','en_curso')", jobId);
+    await run("UPDATE jobs SET estado = 'en_curso', reanudar_despues = NULL, actualizado_en = datetime('now') WHERE id = ? AND estado IN ('pendiente','en_pausa','en_curso')", jobId);
     for (;;) {
-      const job = get<{ estado: string; project_id: number; search_run_id: number; presupuesto_json: string }>("SELECT * FROM jobs WHERE id = ?", jobId);
+      const job = await get<{ estado: string; project_id: number; search_run_id: number; presupuesto_json: string }>("SELECT * FROM jobs WHERE id = ?", jobId);
       if (!job || job.estado !== "en_curso") return;
       const budget = json<{ usd: number; cuantos: number; segmentId: number; maxCandidatos: number; canal?: CanalBusqueda; indicaciones?: string; pais?: string }>(job.presupuesto_json, { usd: 3, cuantos: 10, segmentId: 0, maxCandidatos: 20 });
       const canal = budget.canal ?? "correo";
-      const gastado = get<{ s: number }>("SELECT COALESCE(SUM(costo_usd),0) s FROM usage_log WHERE job_id = ?", jobId)!.s;
+      const gastado = (await get<{ s: number }>("SELECT COALESCE(SUM(costo_usd),0) s FROM usage_log WHERE job_id = ?", jobId))!.s;
       // "Listo" depende del canal pedido: correo verificado (lista A), WhatsApp, o cualquiera de los dos.
       const conWa = "EXISTS (SELECT 1 FROM contacts c WHERE c.organization_id = p.organization_id AND c.canal = 'whatsapp')";
       const condListo =
         canal === "whatsapp" ? `p.lista <> 'descartado' AND ${conWa}` : canal === "cualquiera" ? `(p.lista = 'A' OR (p.lista <> 'descartado' AND ${conWa}))` : "p.lista = 'A'";
-      const listos = get<{ c: number }>(`SELECT COUNT(*) c FROM prospects p WHERE p.search_run_id = ? AND ${condListo}`, job.search_run_id)!.c;
+      const listos = (await get<{ c: number }>(`SELECT COUNT(*) c FROM prospects p WHERE p.search_run_id = ? AND ${condListo}`, job.search_run_id))!.c;
       const listosTxt = canal === "whatsapp" ? "con WhatsApp" : canal === "cualquiera" ? "con correo o WhatsApp" : "en la lista A";
 
       if (listos >= budget.cuantos) return finish(jobId, "hecho", `Listo: ${listos} sólidos ${listosTxt}. Gasto estimado US$${gastado.toFixed(2)}.`);
       // Tope de gasto: no empieza un paso si, con lo que cuesta en promedio un paso, se pasaría.
-      const hechos = get<{ c: number }>("SELECT COUNT(*) c FROM job_steps WHERE job_id = ? AND estado = 'hecho'", jobId)!.c;
+      const hechos = (await get<{ c: number }>("SELECT COUNT(*) c FROM job_steps WHERE job_id = ? AND estado = 'hecho'", jobId))!.c;
       const promedio = hechos ? gastado / hechos : 0;
       if (gastado + promedio > budget.usd)
         return finish(jobId, "hecho", `Presupuesto agotado (US$${gastado.toFixed(2)} de US$${budget.usd}). Entregados ${listos} de ${budget.cuantos}; los candidatos sin revisar quedaron omitidos.`);
 
-      const step = get<{ id: number; tipo: string; clave: string; entrada_json: string; intentos: number }>(
+      const step = await get<{ id: number; tipo: string; clave: string; entrada_json: string; intentos: number }>(
         "SELECT * FROM job_steps WHERE job_id = ? AND estado = 'pendiente' ORDER BY orden, id LIMIT 1", jobId);
       if (!step) {
         // Sin candidatos pendientes y sin llegar a la meta: otra ronda de descubrimiento con otras consultas,
         // mientras haya presupuesto. Se detiene tras MAX_RONDAS o dos rondas seguidas sin candidatos nuevos.
-        const rondas = all<{ salida_json: string | null }>(
+        const rondas = await all<{ salida_json: string | null }>(
           "SELECT salida_json FROM job_steps WHERE job_id = ? AND tipo = 'descubrir' ORDER BY orden, id", jobId);
         const nuevos = rondas.map((r) => json<{ a_investigar?: number }>(r.salida_json, {}).a_investigar ?? 0);
         const secas = nuevos.length >= 2 && nuevos.slice(-2).every((n) => n === 0);
         if (listos < budget.cuantos && rondas.length < MAX_RONDAS && !secas) {
-          const orden = get<{ m: number }>("SELECT COALESCE(MAX(orden), 0) m FROM job_steps WHERE job_id = ?", jobId)!.m + 1;
-          run("INSERT OR IGNORE INTO job_steps (job_id, orden, tipo, clave, entrada_json) VALUES (?, ?, 'descubrir', ?, ?)",
+          const orden = (await get<{ m: number }>("SELECT COALESCE(MAX(orden), 0) m FROM job_steps WHERE job_id = ?", jobId))!.m + 1;
+          await run("INSERT OR IGNORE INTO job_steps (job_id, orden, tipo, clave, entrada_json) VALUES (?, ?, 'descubrir', ?, ?)",
             jobId, orden, `descubrir:${rondas.length + 1}`, JSON.stringify({ ronda: rondas.length + 1 }));
-          logActivity(jobId, `Faltan ${budget.cuantos - listos}; nueva ronda de búsqueda (${rondas.length + 1} de ${MAX_RONDAS})`);
+          await logActivity(jobId, `Faltan ${budget.cuantos - listos}; nueva ronda de búsqueda (${rondas.length + 1} de ${MAX_RONDAS})`);
           continue;
         }
-        const total = get<{ a: number; b: number; wa: number; d: number }>(
-          `SELECT SUM(lista='A') a, SUM(lista='B') b, SUM(lista='solo_wa_ig') wa, SUM(lista='descartado') d FROM prospects WHERE search_run_id = ?`, job.search_run_id)!;
+        const total = (await get<{ a: number; b: number; wa: number; d: number }>(
+          `SELECT SUM(lista='A') a, SUM(lista='B') b, SUM(lista='solo_wa_ig') wa, SUM(lista='descartado') d FROM prospects WHERE search_run_id = ?`, job.search_run_id))!;
         const porque = secas ? "dos rondas seguidas sin candidatos nuevos" : `${rondas.length} rondas de búsqueda`;
         return finish(jobId, "hecho",
           `Terminó: ${total.a ?? 0} en A, ${total.b ?? 0} en B, ${total.wa ?? 0} solo WhatsApp/IG, ${total.d ?? 0} descartados. ${listos < budget.cuantos ? `Quedaron ${listos} ${listosTxt} tras ${porque}; no hubo más sólidos sin relleno.` : ""} Gasto US$${gastado.toFixed(2)}.`);
       }
 
-      run("UPDATE job_steps SET estado = 'en_curso', intentos = intentos + 1, actualizado_en = datetime('now') WHERE id = ?", step.id);
+      await run("UPDATE job_steps SET estado = 'en_curso', intentos = intentos + 1, actualizado_en = datetime('now') WHERE id = ?", step.id);
       const nombre = json<{ nombre?: string }>(step.entrada_json, {}).nombre;
-      logActivity(jobId, step.tipo === "descubrir" ? "Buscando candidatos para el segmento" : `Investigando a ${nombre ?? "un candidato"}`);
+      await logActivity(jobId, step.tipo === "descubrir" ? "Buscando candidatos para el segmento" : `Investigando a ${nombre ?? "un candidato"}`);
       try {
         const out =
           step.tipo === "descubrir"
             ? await stepDiscover(jobId, job.project_id, job.search_run_id, budget, json<{ ronda?: number }>(step.entrada_json, {}).ronda ?? 1)
             : await stepInvestigate(jobId, job.project_id, job.search_run_id, budget.segmentId, json(step.entrada_json, { nombre: "", sitio_web: null, ciudad: null, estado: null, por_que: "" }), canal, budget.indicaciones ?? "", budget.pais ?? "México");
-        run("UPDATE job_steps SET estado = 'hecho', salida_json = ?, error = NULL, actualizado_en = datetime('now') WHERE id = ?", JSON.stringify(out), step.id);
+        await run("UPDATE job_steps SET estado = 'hecho', salida_json = ?, error = NULL, actualizado_en = datetime('now') WHERE id = ?", JSON.stringify(out), step.id);
       } catch (e) {
         if (e instanceof PausedError) {
-          run("UPDATE job_steps SET estado = 'pendiente', intentos = intentos - 1 WHERE id = ?", step.id);
-          run("UPDATE jobs SET estado = 'en_pausa', reanudar_despues = ?, mensaje = ? WHERE id = ?", e.resumeAfter.toISOString(), e.message, jobId);
+          await run("UPDATE job_steps SET estado = 'pendiente', intentos = intentos - 1 WHERE id = ?", step.id);
+          await run("UPDATE jobs SET estado = 'en_pausa', reanudar_despues = ?, mensaje = ? WHERE id = ?", e.resumeAfter.toISOString(), e.message, jobId);
           schedule(jobId, e.resumeAfter.getTime() - Date.now());
-          setTimeout(startQueued, 0);
+          setTimeout(() => void startQueued(), 0);
           return;
         }
         if (e instanceof NoApiKeyError) {
-          run("UPDATE job_steps SET estado = 'pendiente', intentos = intentos - 1 WHERE id = ?", step.id);
-          run("UPDATE jobs SET estado = 'en_pausa', mensaje = ? WHERE id = ?", e.message, jobId);
+          await run("UPDATE job_steps SET estado = 'pendiente', intentos = intentos - 1 WHERE id = ?", step.id);
+          await run("UPDATE jobs SET estado = 'en_pausa', mensaje = ? WHERE id = ?", e.message, jobId);
           return;
         }
         const msg = (e as Error).message ?? String(e);
-        run("UPDATE job_steps SET estado = ?, error = ? WHERE id = ?", step.intentos + 1 >= 2 ? "fallo" : "pendiente", msg.slice(0, 500), step.id);
+        await run("UPDATE job_steps SET estado = ?, error = ? WHERE id = ?", step.intentos + 1 >= 2 ? "fallo" : "pendiente", msg.slice(0, 500), step.id);
         if (step.tipo === "descubrir" && step.intentos + 1 >= 2) return finish(jobId, "fallo", `No se pudieron descubrir candidatos: ${msg}`);
       }
     }
@@ -337,25 +349,25 @@ async function stepDiscover(
   budget: { cuantos: number; segmentId: number; maxCandidatos: number; canal?: CanalBusqueda; indicaciones?: string; pais?: string },
   ronda = 1,
 ) {
-  const ctx = projectContext(projectId, budget.segmentId, budget.pais ?? "México");
-  const settings = readSettings();
+  const ctx = await projectContext(projectId, budget.segmentId, budget.pais ?? "México");
+  const settings = await readSettings();
   const pedidos = budget.cuantos * 3;
   // Lo ya encontrado en el proyecto, más lo que esta búsqueda ya propuso o descartó, para que proponga organizaciones nuevas.
-  const previos = json<string[]>(get<{ l: string }>("SELECT limites_json l FROM search_runs WHERE id = ?", runId)?.l, []).map((s) => s.split(":")[0]);
+  const previos = json<string[]>((await get<{ l: string }>("SELECT limites_json l FROM search_runs WHERE id = ?", runId))?.l, []).map((s) => s.split(":")[0]);
   // Candidatos de esta búsqueda y de las otras que corren en el proyecto al mismo tiempo.
-  const enEsta = all<{ e: string }>(
+  const enEsta = (await all<{ e: string }>(
     `SELECT s.entrada_json e FROM job_steps s JOIN jobs j ON j.id = s.job_id
      WHERE s.tipo = 'investigar' AND (s.job_id = ? OR (j.project_id = ? AND j.estado IN ('pendiente','en_curso','en_pausa')))`,
     jobId, projectId,
-  ).map((r) => json<{ nombre?: string }>(r.e, {}).nombre ?? "");
+  )).map((r) => json<{ nombre?: string }>(r.e, {}).nombre ?? "");
   const conocidos = [
     ...new Set([
       ...enEsta,
       ...previos,
-      ...all<{ nombre: string }>(
+      ...(await all<{ nombre: string }>(
         "SELECT o.nombre FROM prospects p JOIN organizations o ON o.id = p.organization_id WHERE p.project_id = ? ORDER BY p.id DESC LIMIT 150",
         projectId,
-      ).map((r) => r.nombre),
+      )).map((r) => r.nombre),
     ]),
   ]
     .filter(Boolean)
@@ -364,7 +376,7 @@ async function stepDiscover(
     tier: "medio",
     jobId,
     paso: "descubrir",
-    onActivity: (t) => logActivity(jobId, t),
+    onActivity: (t) => avisarActividad(jobId, t),
     maxSearches: settings.modoEconomico ? 4 : 8,
     blockedDomains: ctx.blocked,
     system: SYSTEM_RULES,
@@ -386,7 +398,7 @@ Para cada una da: nombre, sitio web oficial, ciudad, estado y por qué encaja (u
     system: "Convierte la lista de candidatos a JSON. No inventes candidatos ni datos que no estén en el texto.",
     prompt: res.text,
   });
-  logActivity(
+  await logActivity(
     jobId,
     data.candidatos.length
       ? `${data.candidatos.length} candidatos encontrados; revisando duplicados y territorio`
@@ -402,20 +414,20 @@ Para cada una da: nombre, sitio web oficial, ciudad, estado y por qué encaja (u
     vistos.add(n);
     const host = c.sitio_web ? safeHost(c.sitio_web) : null;
     const estado = c.estado ? detectEstado(c.estado) ?? c.estado : detectEstado(c.ciudad);
-    if (get("SELECT 1 FROM organizations WHERE nombre_norm = ?", n)) { saltados.push(`${c.nombre}: ya está en la base`); continue; }
-    if (host && get("SELECT 1 FROM organizations o, json_each(o.dominios_json) j WHERE j.value = ?", host)) { saltados.push(`${c.nombre}: dominio ya en la base`); continue; }
+    if (await get("SELECT 1 FROM organizations WHERE nombre_norm = ?", n)) { saltados.push(`${c.nombre}: ya está en la base`); continue; }
+    if (host && await get("SELECT 1 FROM organizations o, json_each(o.dominios_json) j WHERE j.value = ?", host)) { saltados.push(`${c.nombre}: dominio ya en la base`); continue; }
     if (estado && ctx.excluidos.includes(estado)) { saltados.push(`${c.nombre}: fuera de territorio (${estado})`); continue; }
     nuevos.push(c);
   }
   const elegidos = nuevos.slice(0, budget.maxCandidatos);
-  const base = get<{ m: number }>("SELECT COALESCE(MAX(orden), 0) m FROM job_steps WHERE job_id = ?", jobId)!.m;
+  const base = (await get<{ m: number }>("SELECT COALESCE(MAX(orden), 0) m FROM job_steps WHERE job_id = ?", jobId))!.m;
   let agregados = 0;
-  elegidos.forEach((c, i) => {
-    const r = run("INSERT OR IGNORE INTO job_steps (job_id, orden, tipo, clave, entrada_json) VALUES (?, ?, 'investigar', ?, ?)",
+  for (const [i, c] of elegidos.entries()) {
+    const r = await run("INSERT OR IGNORE INTO job_steps (job_id, orden, tipo, clave, entrada_json) VALUES (?, ?, 'investigar', ?, ?)",
       jobId, base + i + 1, `investigar:${norm(c.nombre)}`, JSON.stringify(c));
-    agregados += Number(r.changes);
-  });
-  run("UPDATE search_runs SET limites_json = ? WHERE id = ?", JSON.stringify([...previos.map((p) => `${p}: ya visto`), ...saltados].slice(-100)), runId);
+    agregados += r.changes;
+  }
+  await run("UPDATE search_runs SET limites_json = ? WHERE id = ?", JSON.stringify([...previos.map((p) => `${p}: ya visto`), ...saltados].slice(-100)), runId);
   return { ronda, encontrados: data.candidatos.length, a_investigar: agregados, saltados: saltados.length };
 }
 
@@ -445,13 +457,13 @@ async function stepInvestigate(
   indicaciones = "",
   pais = "México",
 ) {
-  const ctx = projectContext(projectId, segmentId, pais);
-  const settings = readSettings();
+  const ctx = await projectContext(projectId, segmentId, pais);
+  const settings = await readSettings();
   const res = await research({
     tier: "medio",
     jobId,
     paso: "investigar",
-    onActivity: (t) => logActivity(jobId, t),
+    onActivity: (t) => avisarActividad(jobId, t),
     maxSearches: settings.busquedasWebPorCandidato,
     blockedDomains: ctx.blocked,
     system: SYSTEM_RULES,
@@ -478,7 +490,7 @@ Propón una observación "Vimos que…" sobre algo específico y verificado, el 
   });
   const r = await savePropsect(projectId, runId, segmentId, data as FichaT, ctx.weights, ctx.excluidos);
   const LISTA: Record<string, string> = { A: "lista A", B: "lista B", solo_wa_ig: "solo WhatsApp o Instagram", descartado: "descartado", repetido: "repetido" };
-  logActivity(jobId, `${cand.nombre}: ${LISTA[r.lista]}${r.motivo ? ` (${r.motivo})` : ` · ${r.score} puntos`}`);
+  await logActivity(jobId, `${cand.nombre}: ${LISTA[r.lista]}${r.motivo ? ` (${r.motivo})` : ` · ${r.score} puntos`}`);
   return r;
 }
 
@@ -486,7 +498,7 @@ async function savePropsect(projectId: number, runId: number, segmentId: number,
   const correo = f.correo?.trim().toLowerCase() || null;
   // Repetidos: misma organización por nombre o por dominio (sitio o correo) ya en este proyecto.
   const dominios = [f.sitio_web ? safeHost(f.sitio_web) : null, correo && !isFreeMail(domainOf(correo)) ? domainOf(correo) : null].filter(Boolean) as string[];
-  const previo = get<{ id: number }>(
+  const previo = await get<{ id: number }>(
     `SELECT p.id FROM prospects p JOIN organizations o ON o.id = p.organization_id
      WHERE p.project_id = ? AND (o.nombre_norm = ? ${dominios.length ? `OR EXISTS (SELECT 1 FROM json_each(o.dominios_json) j WHERE j.value IN (${dominios.map(() => "?").join(",")}))` : ""})
      LIMIT 1`,
@@ -517,7 +529,7 @@ async function savePropsect(projectId: number, runId: number, segmentId: number,
     else if (f.correo_es_de_pagos || f.correo_ofuscado) correoOk = false;
     else {
       mx = await mxOk(domainOf(correo));
-      const blocker = contactBlocker(correo, projectId);
+      const blocker = await contactBlocker(correo, projectId);
       if (blocker) motivo = blocker;
       else correoOk = mx;
     }
@@ -534,7 +546,7 @@ async function savePropsect(projectId: number, runId: number, segmentId: number,
         : "descartado";
   const motivoFinal = lista === "descartado" ? motivo ?? "Sin correo, WhatsApp ni Instagram públicos" : null;
 
-  const hook = get<{ formula: string; multiplicador: number; redondeo: number }>("SELECT formula, multiplicador, redondeo FROM hooks WHERE project_id = ? ORDER BY id LIMIT 1", projectId);
+  const hook = await get<{ formula: string; multiplicador: number; redondeo: number }>("SELECT formula, multiplicador, redondeo FROM hooks WHERE project_id = ? ORDER BY id LIMIT 1", projectId);
   const precio = f.precios.length ? Math.max(...f.precios) : null;
   const cifra = hook && precio ? hookFigure(hook.formula, precio, hook.multiplicador, hook.redondeo) : null;
   const ficha = {
@@ -550,10 +562,10 @@ async function savePropsect(projectId: number, runId: number, segmentId: number,
     _mx_ok: mx,
   };
 
-  return tx(() => {
+  return await tx(async () => {
     // Segunda revisión dentro de la transacción: otra búsqueda simultánea pudo guardarlo mientras se verificaba el correo.
     const doms = [f.sitio_web ? safeHost(f.sitio_web) : null, correo && !isFreeMail(domainOf(correo)) ? domainOf(correo) : null].filter(Boolean) as string[];
-    const yaGuardado = get<{ id: number }>(
+    const yaGuardado = await get<{ id: number }>(
       `SELECT p.id FROM prospects p JOIN organizations o ON o.id = p.organization_id
        WHERE p.project_id = ? AND (o.nombre_norm = ? ${doms.length ? `OR EXISTS (SELECT 1 FROM json_each(o.dominios_json) j WHERE j.value IN (${doms.map(() => "?").join(",")}))` : ""})
        LIMIT 1`,
@@ -562,26 +574,22 @@ async function savePropsect(projectId: number, runId: number, segmentId: number,
     if (yaGuardado) return { prospecto: yaGuardado.id, lista: "repetido" as const, score: 0, motivo: "lo guardó otra búsqueda al mismo tiempo" };
     const host = f.sitio_web ? safeHost(f.sitio_web) : null;
     const dominios = [...new Set([host, correo && !isFreeMail(domainOf(correo)) ? domainOf(correo) : null].filter(Boolean))];
-    const orgId = Number(
-      run("INSERT INTO organizations (nombre, nombre_norm, dominios_json, ciudad, estado, pais, tipo) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        f.nombre, norm(f.nombre), JSON.stringify(dominios), f.ciudad, estado, f.pais || "MX", f.tipo).lastInsertRowid,
-    );
-    const pid = Number(
-      run(
-        `INSERT INTO prospects (project_id, organization_id, segment_id, search_run_id, ficha_json, atributos_json, score, score_detalle_json, score_version, lista, motivo_descarte, estado)
+    const orgId = await insert("INSERT INTO organizations (nombre, nombre_norm, dominios_json, ciudad, estado, pais, tipo) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        f.nombre, norm(f.nombre), JSON.stringify(dominios), f.ciudad, estado, f.pais || "MX", f.tipo);
+    const pid = await insert(
+      `INSERT INTO prospects (project_id, organization_id, segment_id, search_run_id, ficha_json, atributos_json, score, score_detalle_json, score_version, lista, motivo_descarte, estado)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT MAX(id) FROM algorithm_versions WHERE project_id = ?), ?, ?, ?)`,
-        projectId, orgId, segmentId, runId, JSON.stringify(ficha), JSON.stringify(attrs), sc.score, JSON.stringify(sc.detalle), projectId, lista, motivoFinal,
-        lista === "descartado" ? "descartado" : "investigado",
-      ).lastInsertRowid,
+      projectId, orgId, segmentId, runId, JSON.stringify(ficha), JSON.stringify(attrs), sc.score, JSON.stringify(sc.detalle), projectId, lista, motivoFinal,
+      lista === "descartado" ? "descartado" : "investigado",
     );
     if (correo)
-      run("INSERT INTO contacts (organization_id, canal, valor, tipo_buzon, url_fuente, fecha_visto, mx_ok, estado) VALUES (?, 'correo', ?, ?, ?, date('now'), ?, ?)",
+      await run("INSERT INTO contacts (organization_id, canal, valor, tipo_buzon, url_fuente, fecha_visto, mx_ok, estado) VALUES (?, 'correo', ?, ?, ?, date('now'), ?, ?)",
         orgId, correo, mailboxType(correo), f.fuente_del_correo, mx == null ? null : mx ? 1 : 0, correoOk ? "valido" : "no_usar");
-    tagProspect(pid, ensureRunTag(runId));
-    if (f.whatsapp) run("INSERT INTO contacts (organization_id, canal, valor, fecha_visto) VALUES (?, 'whatsapp', ?, date('now'))", orgId, f.whatsapp);
-    if (f.instagram) run("INSERT INTO contacts (organization_id, canal, valor, fecha_visto) VALUES (?, 'instagram', ?, date('now'))", orgId, f.instagram);
+    await tagProspect(pid, await ensureRunTag(runId));
+    if (f.whatsapp) await run("INSERT INTO contacts (organization_id, canal, valor, fecha_visto) VALUES (?, 'whatsapp', ?, date('now'))", orgId, f.whatsapp);
+    if (f.instagram) await run("INSERT INTO contacts (organization_id, canal, valor, fecha_visto) VALUES (?, 'instagram', ?, date('now'))", orgId, f.instagram);
     for (const e of f.evidencia)
-      run("INSERT INTO evidence (prospect_id, url, que_demuestra, cita, fecha_leido, tipo) VALUES (?, ?, ?, ?, date('now'), ?)", pid, e.url, e.que_demuestra, e.cita, e.tipo);
+      await run("INSERT INTO evidence (prospect_id, url, que_demuestra, cita, fecha_leido, tipo) VALUES (?, ?, ?, ?, date('now'), ?)", pid, e.url, e.que_demuestra, e.cita, e.tipo);
     return { prospecto: pid, lista, score: sc.score, motivo: motivoFinal };
   });
 }

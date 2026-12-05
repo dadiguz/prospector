@@ -12,9 +12,11 @@ const MIME: Record<string, string> = { ".pdf": "application/pdf", ".png": "image
 const mimeDe = (nombre: string) => MIME[path.extname(nombre).toLowerCase()] ?? "application/octet-stream";
 
 /** Importa una sola vez lo que había en disco (brochures/<id>/ y lotes/<id>/). */
-function importarViejos() {
-  if (get("SELECT 1 FROM kv WHERE key = 'archivos_importados'")) return;
-  tx(() => {
+async function importarViejos() {
+  if (await get("SELECT 1 FROM kv WHERE key = 'archivos_importados'")) return;
+  await tx(async () => {
+    // Otra llamada pudo importarlos mientras esta esperaba su turno.
+    if (await get("SELECT 1 FROM kv WHERE key = 'archivos_importados'")) return;
     for (const raiz of ["brochures", "lotes"]) {
       const base = path.join(dataDir(), raiz);
       if (!fs.existsSync(base)) continue;
@@ -25,49 +27,49 @@ function importarViejos() {
           const f = path.join(dir, n);
           const st = fs.statSync(f);
           if (!st.isFile()) continue;
-          guardarArchivo(`${raiz}/${sub}`, n, fs.readFileSync(f));
-          run("UPDATE archivos SET actualizado_en = ? WHERE carpeta = ? AND nombre = ?", st.mtime.toISOString().slice(0, 19).replace("T", " "), `${raiz}/${sub}`, n);
+          await guardarArchivo(`${raiz}/${sub}`, n, fs.readFileSync(f));
+          await run("UPDATE archivos SET actualizado_en = ? WHERE carpeta = ? AND nombre = ?", st.mtime.toISOString().slice(0, 19).replace("T", " "), `${raiz}/${sub}`, n);
         }
       }
     }
-    run("INSERT INTO kv (key, value) VALUES ('archivos_importados', datetime('now'))");
+    await run("INSERT INTO kv (key, value) VALUES ('archivos_importados', datetime('now'))");
   });
 }
 
-export function guardarArchivo(carpeta: string, nombre: string, datos: Buffer | Uint8Array, mime = mimeDe(nombre)) {
-  run(
+export async function guardarArchivo(carpeta: string, nombre: string, datos: Buffer | Uint8Array, mime = mimeDe(nombre)) {
+  await run(
     `INSERT INTO archivos (carpeta, nombre, mime, datos) VALUES (?, ?, ?, ?)
      ON CONFLICT(carpeta, nombre) DO UPDATE SET mime = excluded.mime, datos = excluded.datos, actualizado_en = datetime('now')`,
     carpeta, nombre, mime, new Uint8Array(datos),
   );
 }
 
-export function leerArchivo(carpeta: string, nombre: string): { datos: Buffer; mime: string; actualizado: string } | null {
-  importarViejos();
-  const r = get<{ datos: Uint8Array; mime: string; actualizado_en: string }>(
+export async function leerArchivo(carpeta: string, nombre: string): Promise<{ datos: Buffer; mime: string; actualizado: string } | null> {
+  await importarViejos();
+  const r = await get<{ datos: Uint8Array; mime: string; actualizado_en: string }>(
     "SELECT datos, mime, actualizado_en FROM archivos WHERE carpeta = ? AND nombre = ?", carpeta, nombre);
   return r ? { datos: Buffer.from(r.datos), mime: r.mime, actualizado: r.actualizado_en } : null;
 }
 
-export function listarArchivos(carpeta: string): { nombre: string; actualizado: string }[] {
-  importarViejos();
-  return all<{ nombre: string; actualizado_en: string }>("SELECT nombre, actualizado_en FROM archivos WHERE carpeta = ? ORDER BY nombre", carpeta)
+export async function listarArchivos(carpeta: string): Promise<{ nombre: string; actualizado: string }[]> {
+  await importarViejos();
+  return (await all<{ nombre: string; actualizado_en: string }>("SELECT nombre, actualizado_en FROM archivos WHERE carpeta = ? ORDER BY nombre", carpeta))
     .map((r) => ({ nombre: r.nombre, actualizado: r.actualizado_en }));
 }
 
-export function borrarArchivo(carpeta: string, nombre: string) {
-  run("DELETE FROM archivos WHERE carpeta = ? AND nombre = ?", carpeta, nombre);
+export async function borrarArchivo(carpeta: string, nombre: string) {
+  await run("DELETE FROM archivos WHERE carpeta = ? AND nombre = ?", carpeta, nombre);
 }
 
-export function borrarCarpeta(carpeta: string) {
-  run("DELETE FROM archivos WHERE carpeta = ?", carpeta);
+export async function borrarCarpeta(carpeta: string) {
+  await run("DELETE FROM archivos WHERE carpeta = ?", carpeta);
 }
 
 /** Reemplaza el contenido de una carpeta con los archivos de un directorio local (por ejemplo, uno temporal). */
-export function subirDirectorio(carpeta: string, dir: string, filtro: (nombre: string) => boolean = () => true) {
+export async function subirDirectorio(carpeta: string, dir: string, filtro: (nombre: string) => boolean = () => true) {
   const nombres = fs.readdirSync(dir).filter((n) => filtro(n) && fs.statSync(path.join(dir, n)).isFile());
-  tx(() => {
-    borrarCarpeta(carpeta);
-    for (const n of nombres) guardarArchivo(carpeta, n, fs.readFileSync(path.join(dir, n)));
+  await tx(async () => {
+    await borrarCarpeta(carpeta);
+    for (const n of nombres) await guardarArchivo(carpeta, n, fs.readFileSync(path.join(dir, n)));
   });
 }

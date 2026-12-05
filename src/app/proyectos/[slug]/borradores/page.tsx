@@ -18,14 +18,14 @@ async function BorradoresContent({ params, searchParams }: PageProps<"/proyectos
   const sp = await searchParams;
   const project = await getProject(slug);
   if (!project) notFound();
-  const tags = projectTags(project.id);
+  const tags = await projectTags(project.id);
   const tagId = tags.some((t) => String(t.id) === sp.tag) ? Number(sp.tag) : null;
   const { drafts: todos, enviadosHoy } = await listDrafts(project.id, tagId);
   const q = typeof sp.q === "string" ? sp.q : "";
   const drafts = q ? todos.filter((d) => coincide(q, d.nombre, d.para, d.asunto, d.cuerpo)) : todos;
-  const tagMap = tagsByProspect(drafts.map((d) => d.prospect_id));
-  const desde = lastSeen(project.id, "borradores");
-  const profile = readProfile();
+  const tagMap = await tagsByProspect(drafts.map((d) => d.prospect_id));
+  const desde = await lastSeen(project.id, "borradores");
+  const profile = await readProfile();
   const gmail = await gmailStatus();
   const cfg = json<{ gmail?: { etiqueta?: string } }>(project.config_json, {});
 
@@ -62,7 +62,7 @@ async function BorradoresContent({ params, searchParams }: PageProps<"/proyectos
               loteId: d.lote_id,
             };
           })}
-          lotes={lotesDelProyecto(project.id)}
+          lotes={await lotesDelProyecto(project.id)}
           remitente={gmail.conectado ? gmail.email ?? "" : profile?.correo ?? ""}
           gmailConectado={gmail.conectado}
           etiqueta={cfg.gmail?.etiqueta ?? `Prospección/${project.nombre}`}

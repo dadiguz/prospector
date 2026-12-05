@@ -34,8 +34,8 @@ const PRICES: Record<string, [number, number]> = {
 };
 const WEB_SEARCH_USD = 0.01; // por búsqueda, estimado
 
-export function modelFor(tier: Tier): string {
-  const s = readSettings();
+export async function modelFor(tier: Tier): Promise<string> {
+  const s = await readSettings();
   if (s.modoEconomico) {
     if (tier === "alto") return s.modelos.medio;
     if (tier === "medio") return s.modelos.bajo;
@@ -94,13 +94,13 @@ type UsageLike = {
 
 export type Consumo = { costoUsd: number; tokensEntrada: number; tokensSalida: number; busquedasWeb: number };
 
-function logUsage(paso: string, model: string, usage: UsageLike, ms: number, jobId?: number): Consumo {
+async function logUsage(paso: string, model: string, usage: UsageLike, ms: number, jobId?: number): Promise<Consumo> {
   const [pin, pout] = PRICES[model] ?? [0, 0];
   const busquedas = usage.server_tool_use?.web_search_requests ?? 0;
   const costo =
     (usage.input_tokens * pin + (usage.cache_read_input_tokens ?? 0) * pin * 0.1 + usage.output_tokens * pout) / 1e6 +
     busquedas * WEB_SEARCH_USD;
-  run(
+  await run(
     `INSERT INTO usage_log (job_id, paso, proveedor, modelo, tokens_entrada, tokens_salida, tokens_cache, busquedas_web, costo_usd, duracion_ms)
      VALUES (?, ?, 'anthropic_api', ?, ?, ?, ?, ?, ?, ?)`,
     jobId ?? null,
@@ -146,7 +146,7 @@ export async function research(opts: {
   minRespuesta?: number;
 }): Promise<{ text: string; urls: string[]; consumo: Consumo }> {
   const c = await client();
-  const model = modelFor(opts.tier);
+  const model = await modelFor(opts.tier);
   const blocked = (opts.blockedDomains ?? []).slice(0, 64);
   const tools: Anthropic.Beta.BetaToolUnion[] = [
     { type: "web_search_20260209", name: "web_search", max_uses: opts.maxSearches, ...(blocked.length ? { blocked_domains: blocked } : {}) },
@@ -195,7 +195,7 @@ export async function research(opts: {
     } catch (e) {
       toPaused(e);
     }
-    const u = logUsage(opts.paso, res.model ?? model, res.usage as UsageLike, Date.now() - t0, opts.jobId);
+    const u = await logUsage(opts.paso, res.model ?? model, res.usage as UsageLike, Date.now() - t0, opts.jobId);
     total.costoUsd += u.costoUsd;
     total.tokensEntrada += u.tokensEntrada;
     total.tokensSalida += u.tokensSalida;
@@ -239,7 +239,7 @@ export async function research(opts: {
           ...(supportsFallback ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } : {}),
         })
         .finalMessage();
-      const u = logUsage(`${opts.paso}_cierre`, cierre.model ?? model, cierre.usage as UsageLike, Date.now() - t0, opts.jobId);
+      const u = await logUsage(`${opts.paso}_cierre`, cierre.model ?? model, cierre.usage as UsageLike, Date.now() - t0, opts.jobId);
       total.costoUsd += u.costoUsd;
       total.tokensEntrada += u.tokensEntrada;
       total.tokensSalida += u.tokensSalida;
@@ -265,7 +265,7 @@ export async function extract<S extends z.ZodType>(opts: {
   maxTokens?: number;
 }): Promise<{ data: z.infer<S>; consumo: Consumo }> {
   const c = await client();
-  const model = modelFor(opts.tier);
+  const model = await modelFor(opts.tier);
   const t0 = Date.now();
   let res;
   try {
@@ -279,7 +279,7 @@ export async function extract<S extends z.ZodType>(opts: {
   } catch (e) {
     toPaused(e);
   }
-  const consumo = logUsage(opts.paso, model, res.usage as UsageLike, Date.now() - t0, opts.jobId);
+  const consumo = await logUsage(opts.paso, model, res.usage as UsageLike, Date.now() - t0, opts.jobId);
   if (res.stop_reason === "refusal") throw new Error("El modelo rechazó la extracción.");
   if (res.parsed_output == null) throw new Error("La respuesta no cumplió el formato esperado.");
   return { data: res.parsed_output as z.infer<S>, consumo };
@@ -288,7 +288,7 @@ export async function extract<S extends z.ZodType>(opts: {
 /** Texto libre (borradores de respuesta, análisis). */
 export async function write(opts: { tier: Tier; system: string; prompt: string; paso: string; jobId?: number }) {
   const c = await client();
-  const model = modelFor(opts.tier);
+  const model = await modelFor(opts.tier);
   const t0 = Date.now();
   let res;
   try {
@@ -304,7 +304,7 @@ export async function write(opts: { tier: Tier; system: string; prompt: string; 
   } catch (e) {
     toPaused(e);
   }
-  logUsage(opts.paso, model, res.usage as UsageLike, Date.now() - t0, opts.jobId);
+  await logUsage(opts.paso, model, res.usage as UsageLike, Date.now() - t0, opts.jobId);
   if (res.stop_reason === "refusal") throw new Error("El modelo no quiso redactar esto.");
   return res.content.map((b) => (b.type === "text" ? b.text : "")).join("").trim();
 }
@@ -333,7 +333,7 @@ export async function converse(opts: {
   onActivity?: (texto: string) => void;
 }): Promise<{ text: string; consumo: Consumo }> {
   const c = await client();
-  const model = modelFor(opts.tier);
+  const model = await modelFor(opts.tier);
   const messages = [...opts.messages];
   const total: Consumo = { costoUsd: 0, tokensEntrada: 0, tokensSalida: 0, busquedasWeb: 0 };
   const byName = new Map(opts.tools.map((t) => [t.name, t]));
@@ -355,7 +355,7 @@ export async function converse(opts: {
     } catch (e) {
       toPaused(e);
     }
-    const u = logUsage(opts.paso, res.model ?? model, res.usage as UsageLike, Date.now() - t0);
+    const u = await logUsage(opts.paso, res.model ?? model, res.usage as UsageLike, Date.now() - t0);
     total.costoUsd += u.costoUsd;
     total.tokensEntrada += u.tokensEntrada;
     total.tokensSalida += u.tokensSalida;

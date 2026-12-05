@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
-import { all, db } from "./db";
+import { all, run } from "./db";
 import { dataDir } from "./paths";
 
 /**
@@ -31,19 +31,19 @@ function celda(v: unknown): string {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-function tablaCsv(tabla: string): Buffer {
-  const cols = all<{ name: string }>(`SELECT name FROM pragma_table_info(?)`, tabla).map((c) => c.name);
-  const filas = db().prepare(`SELECT * FROM "${tabla.replace(/"/g, '""')}"`).all() as Record<string, unknown>[];
+async function tablaCsv(tabla: string): Promise<Buffer> {
+  const cols = (await all<{ name: string }>(`SELECT name FROM pragma_table_info(?)`, tabla)).map((c) => c.name);
+  const filas = await all<Record<string, unknown>>(`SELECT * FROM "${tabla.replace(/"/g, '""')}"`);
   const lineas = [cols.map(celda).join(","), ...filas.map((f) => cols.map((c) => celda(f[c])).join(","))];
   // BOM para que Excel lea los acentos como UTF-8.
   return Buffer.from("﻿" + lineas.join("\r\n") + "\r\n", "utf8");
 }
 
 /** Copia consistente de la base aunque la app esté escribiendo (incluye lo que sigue en el WAL). */
-function copiaBase(): Buffer {
+async function copiaBase(): Promise<Buffer> {
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "prosp-export-")), "prospector.db");
   try {
-    db().prepare("VACUUM INTO ?").run(tmp);
+    await run("VACUUM INTO ?", tmp);
     return fs.readFileSync(tmp);
   } finally {
     fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
@@ -112,13 +112,15 @@ function zip(entradas: Entrada[]): Buffer {
   return Buffer.concat([...partes, dir, fin]);
 }
 
-export function exportarTodo(): Buffer {
-  const tablas = all<{ name: string }>(
+export async function exportarTodo(): Promise<Buffer> {
+  const tablas = (await all<{ name: string }>(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> '_migrations' ORDER BY name",
-  ).map((t) => t.name);
+  )).map((t) => t.name);
+  const csvs: Entrada[] = [];
+  for (const t of tablas) csvs.push({ nombre: `tablas/${t}.csv`, datos: await tablaCsv(t) });
   return zip([
-    ...tablas.map((t) => ({ nombre: `tablas/${t}.csv`, datos: tablaCsv(t) })),
-    { nombre: "prospector.db", datos: copiaBase() },
+    ...csvs,
+    { nombre: "prospector.db", datos: await copiaBase() },
     ...archivos(dataDir()),
   ]);
 }

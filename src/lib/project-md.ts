@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { all, get, json, run, tx } from "./db";
+import { all, get, json, insert, run, tx } from "./db";
 import { norm } from "./text";
 
 /**
@@ -247,20 +247,20 @@ export function parseMarkdown(md: string): ProjectDoc {
 
 /* ---------- Base de datos ---------- */
 
-export function readProject(projectId: number): ProjectDoc {
+export async function readProject(projectId: number): Promise<ProjectDoc> {
   // Objetos planos: las filas de node:sqlite no tienen prototipo y no se pueden pasar a componentes de cliente.
-  return JSON.parse(JSON.stringify(readProjectRaw(projectId))) as ProjectDoc;
+  return JSON.parse(JSON.stringify(await readProjectRaw(projectId))) as ProjectDoc;
 }
 
-function readProjectRaw(projectId: number): ProjectDoc {
-  const p = get<{ slug: string; nombre: string; idea: string; propuesta_valor: string; voz: string; metrica_principal: string; conversion: string; meta_actual: string; config_json: string }>(
-    "SELECT * FROM projects WHERE id = ?", projectId)!;
+async function readProjectRaw(projectId: number): Promise<ProjectDoc> {
+  const p = (await get<{ slug: string; nombre: string; idea: string; propuesta_valor: string; voz: string; metrica_principal: string; conversion: string; meta_actual: string; config_json: string }>(
+    "SELECT * FROM projects WHERE id = ?", projectId))!;
   const cfg = json<{ empresa?: string; investigacion?: string; noInsistir?: string[]; gmail?: { etiqueta?: string }; icono?: string; color?: string }>(p.config_json, {});
-  const h = get<{ clave: string; nombre: string; formula: string; multiplicador: number; redondeo: number; frase: string; condicion: string; supuestos_json: string }>(
+  const h = await get<{ clave: string; nombre: string; formula: string; multiplicador: number; redondeo: number; frase: string; condicion: string; supuestos_json: string }>(
     "SELECT * FROM hooks WHERE project_id = ? ORDER BY id LIMIT 1", projectId);
-  const terr = get<{ excluidos_json: string; excepciones_json: string; motivo: string }>("SELECT * FROM territories WHERE project_id = ? ORDER BY id DESC LIMIT 1", projectId);
-  const correo = get<{ asunto: string; cuerpo: string }>("SELECT asunto, cuerpo FROM templates WHERE project_id = ? AND canal = 'correo' AND estado = 'activa' ORDER BY id LIMIT 1", projectId);
-  const wa = get<{ cuerpo: string }>("SELECT cuerpo FROM templates WHERE project_id = ? AND canal = 'whatsapp' AND estado = 'activa' ORDER BY id LIMIT 1", projectId);
+  const terr = await get<{ excluidos_json: string; excepciones_json: string; motivo: string }>("SELECT * FROM territories WHERE project_id = ? ORDER BY id DESC LIMIT 1", projectId);
+  const correo = await get<{ asunto: string; cuerpo: string }>("SELECT asunto, cuerpo FROM templates WHERE project_id = ? AND canal = 'correo' AND estado = 'activa' ORDER BY id LIMIT 1", projectId);
+  const wa = await get<{ cuerpo: string }>("SELECT cuerpo FROM templates WHERE project_id = ? AND canal = 'whatsapp' AND estado = 'activa' ORDER BY id LIMIT 1", projectId);
   return {
     nombre: p.nombre, slug: p.slug, idea: p.idea, propuesta_valor: p.propuesta_valor, voz: p.voz,
     metrica_principal: p.metrica_principal, conversion: p.conversion, meta_actual: p.meta_actual,
@@ -268,17 +268,17 @@ function readProjectRaw(projectId: number): ProjectDoc {
     gmailEtiqueta: cfg.gmail?.etiqueta ?? `Prospección/${p.nombre}`,
     icono: cfg.icono ?? null,
     color: cfg.color ?? null,
-    facts: all<{ afirmacion: string; tipo: Fact["tipo"]; evidencia: string; terminos_json: string }>(
+    facts: (await all<{ afirmacion: string; tipo: Fact["tipo"]; evidencia: string; terminos_json: string }>(
       "SELECT afirmacion, tipo, evidencia, terminos_json FROM product_facts WHERE project_id = ? ORDER BY id", projectId,
-    ).map((f) => ({ afirmacion: f.afirmacion, tipo: f.tipo, evidencia: f.evidencia, terminos: json<string[]>(f.terminos_json, []) })),
+    )).map((f) => ({ afirmacion: f.afirmacion, tipo: f.tipo, evidencia: f.evidencia, terminos: json<string[]>(f.terminos_json, []) })),
     hook: h ? { clave: h.clave, nombre: h.nombre, formula: h.formula, multiplicador: h.multiplicador, redondeo: h.redondeo, frase: h.frase, condicion: h.condicion, supuestos: json<string[]>(h.supuestos_json, []) } : null,
-    pesos: all<{ clave: string; descripcion: string; peso: number }>(
+    pesos: await all<{ clave: string; descripcion: string; peso: number }>(
       `SELECT clave, descripcion, peso FROM icp_attributes WHERE project_id = ? AND version = (SELECT MAX(version) FROM icp_attributes WHERE project_id = ?) ORDER BY peso DESC, id`,
       projectId, projectId),
-    descalificadores: all<{ regla: string; tipo: "duro" | "blando"; origen: string }>("SELECT regla, tipo, origen FROM disqualifiers WHERE project_id = ? ORDER BY id", projectId),
-    segmentos: all<{ nombre: string; definicion: string; consultas_json: string }>(
+    descalificadores: await all<{ regla: string; tipo: "duro" | "blando"; origen: string }>("SELECT regla, tipo, origen FROM disqualifiers WHERE project_id = ? ORDER BY id", projectId),
+    segmentos: (await all<{ nombre: string; definicion: string; consultas_json: string }>(
       "SELECT nombre, definicion, consultas_json FROM segments WHERE project_id = ? AND estado = 'activo' ORDER BY id", projectId,
-    ).map((s) => ({ nombre: s.nombre, definicion: s.definicion, consultas: json<string[]>(s.consultas_json, []) })),
+    )).map((s) => ({ nombre: s.nombre, definicion: s.definicion, consultas: json<string[]>(s.consultas_json, []) })),
     territorio: { excluidos: json<string[]>(terr?.excluidos_json, []), excepciones: json<string[]>(terr?.excepciones_json, []), nota: terr?.motivo ?? "" },
     plantillaCorreo: correo ?? null,
     plantillaWhatsapp: wa?.cuerpo ?? null,
@@ -289,85 +289,83 @@ function readProjectRaw(projectId: number): ProjectDoc {
  * Importa un proyecto. Si ya existe (misma clave), reemplaza su configuración y conserva
  * prospectos, mensajes y respuestas. Devuelve el id y si era nuevo.
  */
-export function importProject(d: ProjectDoc): { id: number; nuevo: boolean } {
+export async function importProject(d: ProjectDoc): Promise<{ id: number; nuevo: boolean }> {
   if (!d.propuesta_valor) throw new Error('Falta la sección "## Propuesta de valor".');
   if (!d.segmentos.length) throw new Error('Falta al menos un segmento en "## Segmentos".');
   if (!d.pesos.length) throw new Error('Falta "## Perfil (pesos)".');
-  return tx(() => {
-    const prev = get<{ id: number; config_json: string }>("SELECT id, config_json FROM projects WHERE slug = ?", d.slug);
+  return await tx(async () => {
+    const prev = await get<{ id: number; config_json: string }>("SELECT id, config_json FROM projects WHERE slug = ?", d.slug);
     const cfg = { ...json<Record<string, unknown>>(prev?.config_json, {}), empresa: d.empresa, investigacion: d.investigacion, noInsistir: d.noInsistir, gmail: { etiqueta: d.gmailEtiqueta }, ...(d.icono ? { icono: d.icono } : {}), ...(d.color ? { color: d.color } : {}) };
     let id: number;
     if (prev) {
       id = prev.id;
-      run(
+      await run(
         "UPDATE projects SET nombre = ?, idea = ?, propuesta_valor = ?, voz = ?, metrica_principal = ?, conversion = ?, meta_actual = ?, config_json = ?, estado = 'activo' WHERE id = ?",
         d.nombre, d.idea, d.propuesta_valor, d.voz, d.metrica_principal, d.conversion, d.meta_actual, JSON.stringify(cfg), id);
-      run("DELETE FROM product_facts WHERE project_id = ?", id);
-      run("DELETE FROM disqualifiers WHERE project_id = ?", id);
-      run("DELETE FROM territories WHERE project_id = ?", id);
+      await run("DELETE FROM product_facts WHERE project_id = ?", id);
+      await run("DELETE FROM disqualifiers WHERE project_id = ?", id);
+      await run("DELETE FROM territories WHERE project_id = ?", id);
     } else {
-      id = Number(
-        run(
+      id = await insert(
           "INSERT INTO projects (slug, nombre, idea, propuesta_valor, voz, metrica_principal, conversion, meta_actual, config_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
           d.slug, d.nombre, d.idea, d.propuesta_valor, d.voz, d.metrica_principal, d.conversion, d.meta_actual, JSON.stringify(cfg),
-        ).lastInsertRowid,
-      );
+        );
     }
     for (const f of d.facts)
-      run("INSERT INTO product_facts (project_id, afirmacion, tipo, evidencia, terminos_json) VALUES (?, ?, ?, ?, ?)", id, f.afirmacion, f.tipo, f.evidencia, JSON.stringify(f.terminos));
-    for (const q of d.descalificadores) run("INSERT INTO disqualifiers (project_id, regla, tipo, origen) VALUES (?, ?, ?, ?)", id, q.regla, q.tipo, q.origen);
-    run("INSERT INTO territories (project_id, usuario, excluidos_json, excepciones_json, motivo) VALUES (?, 'owner', ?, ?, ?)",
+      await run("INSERT INTO product_facts (project_id, afirmacion, tipo, evidencia, terminos_json) VALUES (?, ?, ?, ?, ?)", id, f.afirmacion, f.tipo, f.evidencia, JSON.stringify(f.terminos));
+    for (const q of d.descalificadores) await run("INSERT INTO disqualifiers (project_id, regla, tipo, origen) VALUES (?, ?, ?, ?)", id, q.regla, q.tipo, q.origen);
+    await run("INSERT INTO territories (project_id, usuario, excluidos_json, excepciones_json, motivo) VALUES (?, 'owner', ?, ?, ?)",
       id, JSON.stringify(d.territorio.excluidos), JSON.stringify(d.territorio.excepciones), d.territorio.nota);
 
     // Pesos: nueva versión solo si cambiaron (quedan registrados como versión del algoritmo).
-    const actuales = all<{ clave: string; peso: number; descripcion: string }>(
+    const actuales = await all<{ clave: string; peso: number; descripcion: string }>(
       "SELECT clave, peso, descripcion FROM icp_attributes WHERE project_id = ? AND version = (SELECT MAX(version) FROM icp_attributes WHERE project_id = ?)", id, id);
     const firma = (xs: { clave: string; peso: number; descripcion: string }[]) => JSON.stringify([...xs].sort((a, b) => a.clave.localeCompare(b.clave)).map((x) => [x.clave, x.peso, x.descripcion]));
     if (firma(actuales) !== firma(d.pesos)) {
-      const v = (get<{ v: number | null }>("SELECT MAX(version) v FROM icp_attributes WHERE project_id = ?", id)?.v ?? 0) + 1;
-      for (const w of d.pesos) run("INSERT INTO icp_attributes (project_id, clave, descripcion, peso, version) VALUES (?, ?, ?, ?, ?)", id, w.clave, w.descripcion, w.peso, v);
-      run("INSERT INTO algorithm_versions (project_id, cambios_json, evidencia, aprobado_por) VALUES (?, ?, 'Importado desde .md', 'owner')", id, JSON.stringify({ pesos: d.pesos }));
+      const v = ((await get<{ v: number | null }>("SELECT MAX(version) v FROM icp_attributes WHERE project_id = ?", id))?.v ?? 0) + 1;
+      for (const w of d.pesos) await run("INSERT INTO icp_attributes (project_id, clave, descripcion, peso, version) VALUES (?, ?, ?, ?, ?)", id, w.clave, w.descripcion, w.peso, v);
+      await run("INSERT INTO algorithm_versions (project_id, cambios_json, evidencia, aprobado_por) VALUES (?, ?, 'Importado desde .md', 'owner')", id, JSON.stringify({ pesos: d.pesos }));
     }
 
     let hookId: number | null = null;
     if (d.hook) {
-      const h = get<{ id: number }>("SELECT id FROM hooks WHERE project_id = ? AND clave = ?", id, d.hook.clave);
+      const h = await get<{ id: number }>("SELECT id FROM hooks WHERE project_id = ? AND clave = ?", id, d.hook.clave);
       if (h) {
         hookId = h.id;
-        run("UPDATE hooks SET nombre = ?, formula = ?, multiplicador = ?, redondeo = ?, frase = ?, supuestos_json = ?, condicion = ? WHERE id = ?",
+        await run("UPDATE hooks SET nombre = ?, formula = ?, multiplicador = ?, redondeo = ?, frase = ?, supuestos_json = ?, condicion = ? WHERE id = ?",
           d.hook.nombre, d.hook.formula, d.hook.multiplicador, d.hook.redondeo, d.hook.frase, JSON.stringify(d.hook.supuestos), d.hook.condicion, h.id);
       } else {
-        hookId = Number(run("INSERT INTO hooks (project_id, clave, nombre, formula, multiplicador, redondeo, frase, supuestos_json, condicion) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          id, d.hook.clave, d.hook.nombre, d.hook.formula, d.hook.multiplicador, d.hook.redondeo, d.hook.frase, JSON.stringify(d.hook.supuestos), d.hook.condicion).lastInsertRowid);
+        hookId = await insert("INSERT INTO hooks (project_id, clave, nombre, formula, multiplicador, redondeo, frase, supuestos_json, condicion) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          id, d.hook.clave, d.hook.nombre, d.hook.formula, d.hook.multiplicador, d.hook.redondeo, d.hook.frase, JSON.stringify(d.hook.supuestos), d.hook.condicion);
       }
     }
 
-    const upsertTpl = (canal: "correo" | "whatsapp", asunto: string, cuerpo: string): number => {
-      const t = get<{ id: number; asunto: string; cuerpo: string; version: number }>("SELECT id, asunto, cuerpo, version FROM templates WHERE project_id = ? AND canal = ? AND estado = 'activa' ORDER BY id LIMIT 1", id, canal);
+    const upsertTpl = async (canal: "correo" | "whatsapp", asunto: string, cuerpo: string): Promise<number> => {
+      const t = await get<{ id: number; asunto: string; cuerpo: string; version: number }>("SELECT id, asunto, cuerpo, version FROM templates WHERE project_id = ? AND canal = ? AND estado = 'activa' ORDER BY id LIMIT 1", id, canal);
       if (t && t.asunto === asunto && t.cuerpo === cuerpo) return t.id;
-      if (t) run("UPDATE templates SET estado = 'archivada' WHERE id = ?", t.id);
-      return Number(run("INSERT INTO templates (project_id, clave, canal, asunto, cuerpo, version) VALUES (?, ?, ?, ?, ?, ?)",
-        id, canal === "correo" ? "correo_principal" : "whatsapp", canal, asunto, cuerpo, (t?.version ?? 0) + 1).lastInsertRowid);
+      if (t) await run("UPDATE templates SET estado = 'archivada' WHERE id = ?", t.id);
+      return await insert("INSERT INTO templates (project_id, clave, canal, asunto, cuerpo, version) VALUES (?, ?, ?, ?, ?, ?)",
+        id, canal === "correo" ? "correo_principal" : "whatsapp", canal, asunto, cuerpo, (t?.version ?? 0) + 1);
     };
-    const tplId = d.plantillaCorreo ? upsertTpl("correo", d.plantillaCorreo.asunto, d.plantillaCorreo.cuerpo) : null;
-    if (d.plantillaWhatsapp) upsertTpl("whatsapp", "", d.plantillaWhatsapp);
+    const tplId = d.plantillaCorreo ? await upsertTpl("correo", d.plantillaCorreo.asunto, d.plantillaCorreo.cuerpo) : null;
+    if (d.plantillaWhatsapp) await upsertTpl("whatsapp", "", d.plantillaWhatsapp);
 
     const vivos = new Set<number>();
     for (const s of d.segmentos) {
-      const ex = get<{ id: number }>("SELECT id FROM segments WHERE project_id = ? AND nombre = ?", id, s.nombre);
+      const ex = await get<{ id: number }>("SELECT id FROM segments WHERE project_id = ? AND nombre = ?", id, s.nombre);
       if (ex) {
-        run("UPDATE segments SET definicion = ?, consultas_json = ?, hook_id = ?, template_id = ?, estado = 'activo' WHERE id = ?", s.definicion, JSON.stringify(s.consultas), hookId, tplId, ex.id);
+        await run("UPDATE segments SET definicion = ?, consultas_json = ?, hook_id = ?, template_id = ?, estado = 'activo' WHERE id = ?", s.definicion, JSON.stringify(s.consultas), hookId, tplId, ex.id);
         vivos.add(ex.id);
       } else {
-        vivos.add(Number(run("INSERT INTO segments (project_id, nombre, definicion, consultas_json, hook_id, template_id) VALUES (?, ?, ?, ?, ?, ?)",
-          id, s.nombre, s.definicion, JSON.stringify(s.consultas), hookId, tplId).lastInsertRowid));
+        vivos.add(await insert("INSERT INTO segments (project_id, nombre, definicion, consultas_json, hook_id, template_id) VALUES (?, ?, ?, ?, ?, ?)",
+          id, s.nombre, s.definicion, JSON.stringify(s.consultas), hookId, tplId));
       }
     }
-    for (const s of all<{ id: number }>("SELECT id FROM segments WHERE project_id = ?", id)) if (!vivos.has(s.id)) run("UPDATE segments SET estado = 'archivado' WHERE id = ?", s.id);
+    for (const s of await all<{ id: number }>("SELECT id FROM segments WHERE project_id = ?", id)) if (!vivos.has(s.id)) await run("UPDATE segments SET estado = 'archivado' WHERE id = ?", s.id);
 
-    for (const h of d.noInsistir) run("INSERT OR IGNORE INTO blocked_hosts (host, motivo) VALUES (?, 'Indicado en el proyecto')", h);
-    run("INSERT OR IGNORE INTO labels (project_id, nombre, tipo) VALUES (?, ?, 'sistema')", id, d.gmailEtiqueta);
-    run("INSERT INTO audit_log (quien, que, detalle) VALUES ('owner', 'importar_proyecto', ?)", `${d.nombre} (${prev ? "actualizado" : "nuevo"})`);
+    for (const h of d.noInsistir) await run("INSERT OR IGNORE INTO blocked_hosts (host, motivo) VALUES (?, 'Indicado en el proyecto')", h);
+    await run("INSERT OR IGNORE INTO labels (project_id, nombre, tipo) VALUES (?, ?, 'sistema')", id, d.gmailEtiqueta);
+    await run("INSERT INTO audit_log (quien, que, detalle) VALUES ('owner', 'importar_proyecto', ?)", `${d.nombre} (${prev ? "actualizado" : "nuevo"})`);
     return { id, nuevo: !prev };
   });
 }
@@ -407,8 +405,8 @@ export const PLANTILLA_PROYECTO: ProjectDoc = {
 };
 
 /** Pesos vigentes (última versión) del perfil del proyecto. */
-export function currentWeights(projectId: number) {
-  return all<{ clave: string; descripcion: string; peso: number }>(
+export async function currentWeights(projectId: number) {
+  return await all<{ clave: string; descripcion: string; peso: number }>(
     "SELECT clave, descripcion, peso FROM icp_attributes WHERE project_id = ? AND version = (SELECT MAX(version) FROM icp_attributes WHERE project_id = ?) ORDER BY peso DESC, id",
     projectId, projectId,
   );

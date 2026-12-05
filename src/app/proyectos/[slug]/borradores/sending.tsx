@@ -26,7 +26,7 @@ export function SendingModal({ projectId, items, onClose, send = sendViaGmail }:
   useEffect(() => {
     if (iniciado.current) return;
     iniciado.current = true;
-    (async () => {
+    void (async () => {
       let n = 0;
       for (const it of items) {
         if (detener.current) {

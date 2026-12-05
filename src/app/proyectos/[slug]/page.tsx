@@ -25,7 +25,7 @@ async function ProjectPageContent({ params }: PageProps<"/proyectos/[slug]">) {
   const project = await getProject(slug);
   if (!project) notFound();
   const d = await projectDetail(project.id);
-  const settings = readSettings();
+  const settings = await readSettings();
   // Contexto para la varita: lo esencial del proyecto, sin datos de prospectos.
   const contextoWand = `Proyecto: ${project.nombre}\nPropuesta de valor: ${project.propuesta_valor}\nPerfil: ${d.weights.map((w) => `${w.descripcion} (${w.peso})`).join("; ")}`;
   const activeJob = d.jobs.some((j) => ["pendiente", "en_curso", "en_pausa"].includes(j.estado));

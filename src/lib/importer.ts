@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { get, run, tx } from "./db";
+import { get, insert, run, tx } from "./db";
 import { domainOf, emailsIn, isFreeMail, mailboxType, norm, detectEstado } from "./text";
 import { inferAttributes, score, type Weight, type LooseFicha } from "./scoring";
 import { hookFigure } from "./hook-formula";
@@ -79,28 +79,28 @@ export type ImportSummary = {
   respuestas: Record<string, number>;
 };
 
-export function importHistory(projectId: number, dir: string, opts: { reset?: boolean } = {}): ImportSummary {
+export async function importHistory(projectId: number, dir: string, opts: { reset?: boolean } = {}): Promise<ImportSummary> {
   const manifest = Manifest.parse(JSON.parse(fs.readFileSync(path.join(dir, "historial.json"), "utf8")));
   const tandasDir = fs.existsSync(path.join(dir, "tandas")) ? path.join(dir, "tandas") : dir;
 
-  const already = get<{ c: number }>(
+  const already = (await get<{ c: number }>(
     "SELECT COUNT(*) c FROM messages m JOIN prospects p ON p.id = m.prospect_id WHERE p.project_id = ? AND m.estado = 'enviado'",
     projectId,
-  )!.c;
+  ))!.c;
   if (already > 0 && !opts.reset) throw new Error(`El proyecto ya tiene ${already} envíos. Usa --reset para reimportar.`);
 
-  const weights: Weight[] = currentWeights(projectId);
-  const hook = get<{ formula: string; multiplicador: number; redondeo: number }>(
+  const weights: Weight[] = await currentWeights(projectId);
+  const hook = await get<{ formula: string; multiplicador: number; redondeo: number }>(
     "SELECT formula, multiplicador, redondeo FROM hooks WHERE project_id = ? ORDER BY id LIMIT 1",
     projectId,
   );
 
-  return tx(() => {
+  return await tx(async () => {
     if (opts.reset) {
-      run("DELETE FROM prospects WHERE project_id = ?", projectId);
-      run("DELETE FROM search_runs WHERE project_id = ?", projectId);
-      run("DELETE FROM suppression_list WHERE project_id = ? OR (alcance = 'global' AND motivo LIKE 'importado:%')", projectId);
-      run("DELETE FROM organizations WHERE id NOT IN (SELECT organization_id FROM prospects)");
+      await run("DELETE FROM prospects WHERE project_id = ?", projectId);
+      await run("DELETE FROM search_runs WHERE project_id = ?", projectId);
+      await run("DELETE FROM suppression_list WHERE project_id = ? OR (alcance = 'global' AND motivo LIKE 'importado:%')", projectId);
+      await run("DELETE FROM organizations WHERE id NOT IN (SELECT organization_id FROM prospects)");
     }
 
     // 1) Fichas de todos los archivos, en orden cronológico (la más reciente gana).
@@ -108,28 +108,26 @@ export function importHistory(projectId: number, dir: string, opts: { reset?: bo
     const prospectByOrg = new Map<number, number>();
     let fichas = 0;
 
-    const orgFor = (nombre: string, emails: string[], lugar?: string): number => {
+    const orgFor = async (nombre: string, emails: string[], lugar?: string): Promise<number> => {
       const nn = norm(nombre);
-      const byName = get<{ id: number }>("SELECT id FROM organizations WHERE nombre_norm = ?", nn);
+      const byName = await get<{ id: number }>("SELECT id FROM organizations WHERE nombre_norm = ?", nn);
       if (byName) return byName.id;
       for (const e of emails) {
         const d = domainOf(e);
         if (!d || isFreeMail(d)) continue;
-        const byDomain = get<{ id: number }>("SELECT o.id FROM organizations o, json_each(o.dominios_json) j WHERE j.value = ?", d);
+        const byDomain = await get<{ id: number }>("SELECT o.id FROM organizations o, json_each(o.dominios_json) j WHERE j.value = ?", d);
         if (byDomain) return byDomain.id;
       }
       const dominios = [...new Set(emails.map(domainOf).filter((d) => d && !isFreeMail(d)))];
-      return Number(
-        run(
+      return await insert(
           "INSERT INTO organizations (nombre, nombre_norm, dominios_json, ciudad, estado) VALUES (?, ?, ?, ?, ?)",
           nombre, nn, JSON.stringify(dominios), lugar ?? null, detectEstado(lugar ?? null),
-        ).lastInsertRowid,
-      );
+        );
     };
 
-    const upsertProspect = (rec: Rec, runId: number): number => {
+    const upsertProspect = async (rec: Rec, runId: number): Promise<number> => {
       const lugar = rec.ficha.lugar as string | undefined;
-      const orgId = orgFor(rec.nombre, rec.emails, lugar);
+      const orgId = await orgFor(rec.nombre, rec.emails, lugar);
       const primary = rec.emails[0] ?? null;
       const attrs = inferAttributes(rec.ficha, primary);
       const sc = rec.lista === "descartado" ? { score: 0, detalle: [] } : score(attrs, weights);
@@ -139,7 +137,7 @@ export function importHistory(projectId: number, dir: string, opts: { reset?: bo
       const existing = prospectByOrg.get(orgId);
       if (existing) {
         // No degradar una ficha con correo a "descartado" por una mención posterior.
-        run(
+        await run(
           `UPDATE prospects SET ficha_json = ?, atributos_json = ?, score = ?, score_detalle_json = ?,
              lista = CASE WHEN ? = 'descartado' AND lista <> 'descartado' THEN lista ELSE ? END,
              motivo_descarte = COALESCE(?, motivo_descarte), search_run_id = ?, actualizado_en = datetime('now')
@@ -147,50 +145,45 @@ export function importHistory(projectId: number, dir: string, opts: { reset?: bo
           JSON.stringify(ficha), JSON.stringify(attrs), sc.score, JSON.stringify(sc.detalle), rec.lista, rec.lista, rec.motivo ?? null, runId, existing,
         );
       } else {
-        const id = Number(
-          run(
+        const id = await insert(
             `INSERT INTO prospects (project_id, organization_id, search_run_id, ficha_json, atributos_json, score, score_detalle_json, score_version, lista, motivo_descarte, estado)
              VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
             projectId, orgId, runId, JSON.stringify(ficha), JSON.stringify(attrs), sc.score, JSON.stringify(sc.detalle), rec.lista, rec.motivo ?? null,
             rec.lista === "descartado" ? "descartado" : "investigado",
-          ).lastInsertRowid,
-        );
+          );
         prospectByOrg.set(orgId, id);
       }
       for (const e of rec.emails) {
-        if (!get("SELECT 1 FROM contacts WHERE organization_id = ? AND valor = ?", orgId, e))
-          run(
+        if (!await get("SELECT 1 FROM contacts WHERE organization_id = ? AND valor = ?", orgId, e))
+          await run(
             "INSERT INTO contacts (organization_id, canal, valor, tipo_buzon, url_fuente, fecha_visto) VALUES (?, 'correo', ?, ?, ?, ?)",
             orgId, e, mailboxType(e), Array.isArray(rec.ficha.fuente) ? String(rec.ficha.fuente[0]) : ((rec.ficha.fuente as string) ?? null), null,
           );
       }
-      addChannels(orgId, rec.ficha);
+      await addChannels(orgId, rec.ficha);
       for (const raw of [rec.ficha.fuente, rec.ficha.evidencia].flat().filter((u): u is string => typeof u === "string" && u.startsWith("http"))) {
         // "https://sitio/ (mailto y sección de precios; leído el 17-nov)" → URL + nota
         const [url, ...nota] = raw.trim().split(/\s+/);
         const que = nota.join(" ").replace(/^\(|\)$/g, "") || "Fuente citada en la ficha";
         const pid = prospectByOrg.get(orgId)!;
-        if (!get("SELECT 1 FROM evidence WHERE prospect_id = ? AND url = ?", pid, url))
-          run("INSERT INTO evidence (prospect_id, url, que_demuestra, tipo) VALUES (?, ?, ?, 'verificado')", pid, url, que);
+        if (!await get("SELECT 1 FROM evidence WHERE prospect_id = ? AND url = ?", pid, url))
+          await run("INSERT INTO evidence (prospect_id, url, que_demuestra, tipo) VALUES (?, ?, ?, 'verificado')", pid, url, que);
       }
       fichas++;
       return prospectByOrg.get(orgId)!;
     };
 
     const index: { n: string; rec: Rec; order: number }[] = [];
-    manifest.orden_archivos.forEach((archivo, order) => {
+    for (const [order, archivo] of manifest.orden_archivos.entries()) {
       const file = path.join(tandasDir, archivo);
-      if (!fs.existsSync(file)) return;
-      const runId = Number(
-        run("INSERT INTO search_runs (project_id, etiqueta, origen, fecha) VALUES (?, ?, 'importado', datetime('now'))", projectId, archivo.replace(/\.json$/, ""))
-          .lastInsertRowid,
-      );
+      if (!fs.existsSync(file)) continue;
+      const runId = await insert("INSERT INTO search_runs (project_id, etiqueta, origen, fecha) VALUES (?, ?, 'importado', datetime('now'))", projectId, archivo.replace(/\.json$/, ""));
       runIds.set(archivo, runId);
       for (const rec of readRecords(tandasDir, archivo)) {
-        upsertProspect(rec, runId);
+        await upsertProspect(rec, runId);
         index.push({ n: norm(rec.nombre), rec, order });
       }
-    });
+    }
 
     const find = (buscar: string): Rec | undefined => {
       const q = norm(buscar);
@@ -200,9 +193,7 @@ export function importHistory(projectId: number, dir: string, opts: { reset?: bo
     };
 
     // 2) Envíos por tanda.
-    const bitacoraRun = Number(
-      run("INSERT INTO search_runs (project_id, etiqueta, origen) VALUES (?, 'Bitácora (sin archivo de tanda)', 'importado')", projectId).lastInsertRowid,
-    );
+    const bitacoraRun = await insert("INSERT INTO search_runs (project_id, etiqueta, origen) VALUES (?, 'Bitácora (sin archivo de tanda)', 'importado')", projectId);
     const sentByKey = new Map<string, number>(); // norm(buscar|n) -> message id
     const sinFicha: string[] = [];
     const noEncontrados: string[] = [];
@@ -223,17 +214,15 @@ export function importHistory(projectId: number, dir: string, opts: { reset?: bo
             emails: e.correo ? [e.correo.toLowerCase()] : [],
           };
         }
-        const pid = upsertProspect(rec, rec.archivo === "bitácora" ? bitacoraRun : runIds.get(rec.archivo) ?? bitacoraRun);
+        const pid = await upsertProspect(rec, rec.archivo === "bitácora" ? bitacoraRun : runIds.get(rec.archivo) ?? bitacoraRun);
         const para = (e.correo ?? rec.emails[0] ?? null)?.toLowerCase() ?? null;
-        const contact = para ? get<{ id: number }>("SELECT c.id FROM contacts c JOIN prospects p ON p.organization_id = c.organization_id WHERE p.id = ? AND c.valor = ?", pid, para) : undefined;
-        const msgId = Number(
-          run(
+        const contact = para ? await get<{ id: number }>("SELECT c.id FROM contacts c JOIN prospects p ON p.organization_id = c.organization_id WHERE p.id = ? AND c.valor = ?", pid, para) : undefined;
+        const msgId = await insert(
             `INSERT INTO messages (prospect_id, contact_id, canal, direccion, para, asunto, cuerpo, estado, tanda, con_enlaces, enviado_en, aprobado_por)
              VALUES (?, ?, 'correo', 'salida', ?, ?, ?, 'enviado', ?, ?, ?, 'owner')`,
             pid, contact?.id ?? null, para, rec.asunto ?? "", rec.cuerpo ?? "", t.id, t.con_enlaces ? 1 : 0, t.fecha,
-          ).lastInsertRowid,
-        );
-        run("UPDATE prospects SET estado = 'enviado', lista = CASE WHEN lista = 'descartado' THEN 'B' ELSE lista END WHERE id = ?", pid);
+          );
+        await run("UPDATE prospects SET estado = 'enviado', lista = CASE WHEN lista = 'descartado' THEN 'B' ELSE lista END WHERE id = ?", pid);
         sentByKey.set(norm(key), msgId);
         enviados++;
       }
@@ -251,29 +240,29 @@ export function importHistory(projectId: number, dir: string, opts: { reset?: bo
         noEncontrados.push(`respuesta: ${r.buscar}`);
         continue;
       }
-      run(
+      await run(
         `INSERT INTO reply_events (message_id, fecha, clasificacion, confianza, resumen, quien_respondio, en_copia, pide, revisado_por_humano, creado_en)
          VALUES (?, ?, ?, 1, ?, ?, ?, ?, 1, ? || ' 12:00:00')`,
         msgId, r.fecha, r.clasificacion, r.resumen, r.quien ?? null, r.en_copia ?? null, r.pide ?? null, r.fecha,
       );
-      const m = get<{ prospect_id: number; contact_id: number | null; para: string | null }>("SELECT prospect_id, contact_id, para FROM messages WHERE id = ?", msgId)!;
+      const m = (await get<{ prospect_id: number; contact_id: number | null; para: string | null }>("SELECT prospect_id, contact_id, para FROM messages WHERE id = ?", msgId))!;
       const estado = ESTADO[r.clasificacion];
-      if (estado) run("UPDATE prospects SET estado = ? WHERE id = ?", estado, m.prospect_id);
+      if (estado) await run("UPDATE prospects SET estado = ? WHERE id = ?", estado, m.prospect_id);
       if (r.clasificacion === "rebote") {
-        if (m.contact_id) run("UPDATE contacts SET estado = 'reboto' WHERE id = ?", m.contact_id);
-        if (m.para) run("INSERT OR IGNORE INTO suppression_list (valor, tipo, alcance, motivo) VALUES (?, 'correo', 'global', 'importado: rebotó')", m.para);
+        if (m.contact_id) await run("UPDATE contacts SET estado = 'reboto' WHERE id = ?", m.contact_id);
+        if (m.para) await run("INSERT OR IGNORE INTO suppression_list (valor, tipo, alcance, motivo) VALUES (?, 'correo', 'global', 'importado: rebotó')", m.para);
       }
       if (r.clasificacion === "no" && m.para)
-        run(
+        await run(
           "INSERT OR IGNORE INTO suppression_list (valor, tipo, alcance, project_id, motivo) VALUES (?, 'dominio', 'proyecto', ?, 'no interesado')",
           isFreeMail(domainOf(m.para)) ? m.para : domainOf(m.para), projectId,
         );
-      if (r.retomar) run("INSERT INTO followups (prospect_id, tipo, motivo) VALUES (?, 'retomar', ?)", m.prospect_id, r.retomar);
+      if (r.retomar) await run("INSERT INTO followups (prospect_id, tipo, motivo) VALUES (?, 'retomar', ?)", m.prospect_id, r.retomar);
       respuestas[r.clasificacion] = (respuestas[r.clasificacion] ?? 0) + 1;
     }
 
-    const organizaciones = get<{ c: number }>("SELECT COUNT(DISTINCT organization_id) c FROM prospects WHERE project_id = ?", projectId)!.c;
-    run("INSERT INTO audit_log (quien, que, detalle) VALUES ('owner', 'importar_historial', ?)", `${enviados} envíos desde ${dir}`);
+    const organizaciones = (await get<{ c: number }>("SELECT COUNT(DISTINCT organization_id) c FROM prospects WHERE project_id = ?", projectId))!.c;
+    await run("INSERT INTO audit_log (quien, que, detalle) VALUES ('owner', 'importar_historial', ?)", `${enviados} envíos desde ${dir}`);
     return { archivos: runIds.size, fichas, organizaciones, enviados, sinFicha, noEncontrados, respuestas };
   });
 }

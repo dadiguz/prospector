@@ -11,20 +11,20 @@ export type HiloMensaje = { de: string; para: string; cc: string | null; fecha: 
 export async function GET(_req: Request, ctx: RouteContext<"/api/respuestas/[id]">) {
   await connection();
   const id = Number((await ctx.params).id);
-  const r = get<{
+  const r = await get<{
     id: number; clasificacion: string; fecha: string | null; resumen: string; quien_respondio: string | null; en_copia: string | null;
     pide: string | null; sugerencia: string | null; message_id: number;
   }>("SELECT id, clasificacion, fecha, resumen, quien_respondio, en_copia, pide, sugerencia, message_id FROM reply_events WHERE id = ?", id);
   if (!r) return Response.json({ error: "No encontrada" }, { status: 404 });
 
-  const m = get<{ asunto: string; cuerpo: string; para: string | null; enviado_en: string | null; tanda: string | null; gmail_thread_id: string | null; prospect_id: number }>(
-    "SELECT asunto, cuerpo, para, enviado_en, tanda, gmail_thread_id, prospect_id FROM messages WHERE id = ?", r.message_id)!;
-  const p = get<{ id: number; nombre: string; lista: string; estado: string; score: number | null; ficha_json: string; organization_id: number; ciudad: string | null; estado_mx: string | null }>(
+  const m = (await get<{ asunto: string; cuerpo: string; para: string | null; enviado_en: string | null; tanda: string | null; gmail_thread_id: string | null; prospect_id: number }>(
+    "SELECT asunto, cuerpo, para, enviado_en, tanda, gmail_thread_id, prospect_id FROM messages WHERE id = ?", r.message_id))!;
+  const p = (await get<{ id: number; nombre: string; lista: string; estado: string; score: number | null; ficha_json: string; organization_id: number; ciudad: string | null; estado_mx: string | null }>(
     `SELECT p.id, o.nombre, p.lista, p.estado, p.score, p.ficha_json, p.organization_id, o.ciudad, o.estado estado_mx
-     FROM prospects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = ?`, m.prospect_id)!;
+     FROM prospects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = ?`, m.prospect_id))!;
   const f = json<Record<string, unknown>>(p.ficha_json, {});
   const txt = (v: unknown) => (v == null ? null : Array.isArray(v) ? v.join(", ") : typeof v === "object" ? null : String(v));
-  const contactos = all<{ canal: string; valor: string; estado: string; nota: string | null }>(
+  const contactos = await all<{ canal: string; valor: string; estado: string; nota: string | null }>(
     "SELECT canal, valor, estado, nota FROM contacts WHERE organization_id = ? ORDER BY canal, id", p.organization_id);
 
   // Hilo: de Gmail si está conectado y conocemos el hilo; si no, lo que guardamos.
@@ -74,7 +74,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/respuestas/[id]
         lugar: txt(f.lugar) ?? ([p.ciudad, p.estado_mx].filter(Boolean).join(", ") || null),
         tipo: txt(f.tipo), comoCobra: txt(f.vende ?? f.cobra ?? f.como_cobra_hoy), siguiente: txt(f.siguiente),
         observacion: txt(f.vimos ?? f.observacion), pegas: txt(f.pegas), tamano: txt(f.asistentes ?? f.tamano),
-        contactos, etiquetas: tagsByProspect([p.id]).get(p.id) ?? [],
+        contactos, etiquetas: (await tagsByProspect([p.id])).get(p.id) ?? [],
       },
       hilo,
       fuenteHilo,

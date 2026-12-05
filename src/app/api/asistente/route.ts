@@ -17,7 +17,7 @@ export async function POST(req: Request) {
   await connection();
   const b = Body.safeParse(await req.json().catch(() => null));
   if (!b.success) return Response.json({ error: "Solicitud inválida" }, { status: 400 });
-  const project = get<{ id: number }>("SELECT id FROM projects WHERE slug = ?", decodeURIComponent(b.data.slug));
+  const project = await get<{ id: number }>("SELECT id FROM projects WHERE slug = ?", decodeURIComponent(b.data.slug));
   if (!project) return Response.json({ error: "Proyecto no encontrado" }, { status: 404 });
 
   const enc = new TextEncoder();

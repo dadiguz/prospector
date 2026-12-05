@@ -5,7 +5,7 @@ import { exportarTodo } from "@/lib/exportar";
 export async function GET() {
   await connection();
   const fecha = new Date().toISOString().slice(0, 10);
-  return new Response(new Uint8Array(exportarTodo()), {
+  return new Response(new Uint8Array(await exportarTodo()), {
     headers: {
       "Content-Type": "application/zip",
       "Content-Disposition": `attachment; filename="prosp-${fecha}.zip"`,

@@ -136,7 +136,7 @@ ${tpl.plantillaWhatsapp}`,
 
 /** Corre lo básico primero y luego el resto en paralelo; avisa cada parte en cuanto está lista. */
 export async function generarProyecto(idea: string, onParte: (p: Parte, data: Partial<ProjectDoc>) => void, onError: (p: Parte, e: unknown) => void) {
-  const c: Ctx = { idea: idea.slice(0, 4000), empresa: readProfile()?.empresa ?? "" };
+  const c: Ctx = { idea: idea.slice(0, 4000), empresa: (await readProfile())?.empresa ?? "" };
   try {
     onParte("basico", await parte("basico", c));
   } catch (e) {

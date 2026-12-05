@@ -8,7 +8,7 @@ export async function POST(req: Request) {
   const f = fd?.get("archivo");
   if (!(f instanceof File) || f.size === 0) return Response.json({ error: "Elige el .zip del respaldo." }, { status: 400 });
   try {
-    const r = importarTodo(Buffer.from(await f.arrayBuffer()));
+    const r = await importarTodo(Buffer.from(await f.arrayBuffer()));
     return Response.json({ ok: true, prospectos: r.prospectos });
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });

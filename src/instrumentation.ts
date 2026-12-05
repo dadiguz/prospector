@@ -2,6 +2,6 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     const { resumeJobs } = await import("./lib/search/engine");
-    resumeJobs();
+    await resumeJobs();
   }
 }

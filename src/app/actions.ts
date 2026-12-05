@@ -28,8 +28,8 @@ import { startSearchJob, repeatSearchJob, cancelJob as cancelJobImpl, type Canal
 
 export type FormState = { ok?: boolean; error?: string; message?: string; fields?: Record<string, string>; detener?: boolean } | null;
 
-function requireProfile() {
-  const p = readProfile();
+async function requireProfile() {
+  const p = await readProfile();
   if (!p) throw new Error("Completa tu perfil primero.");
   return p;
 }
@@ -40,9 +40,9 @@ export async function saveProfile(_: FormState, fd: FormData): Promise<FormState
   const raw = Object.fromEntries(["nombre", "correo", "telefono", "empresa", "puesto"].map((k) => [k, String(fd.get(k) ?? "")]));
   const parsed = ProfileSchema.safeParse(raw);
   if (!parsed.success) return { error: parsed.error.issues[0].message, fields: raw };
-  const first = !readProfile();
-  writeProfile(parsed.data);
-  audit(parsed.data.correo, "perfil_guardado");
+  const first = !await readProfile();
+  await writeProfile(parsed.data);
+  await audit(parsed.data.correo, "perfil_guardado");
   if (first || fd.get("from") === "bienvenida") redirect("/");
   refresh();
   return { ok: true, message: "Perfil guardado." };
@@ -54,7 +54,7 @@ export async function saveApiKey(_: FormState, fd: FormData): Promise<FormState>
   const v = await validateApiKey(key);
   if (!v.ok) return { error: v.error };
   const where = await setSecret("anthropic_api_key", key);
-  audit(readProfile()?.correo ?? "owner", "api_key_guardada", where);
+  await audit((await readProfile())?.correo ?? "owner", "api_key_guardada", where);
   refresh();
   const MSG = { entorno: "Conectada.", base_cifrada: "Conectada. Guardada cifrada en la base.", llavero: "Conectada. Guardada en el llavero del sistema.", archivo_cifrado: "Conectada. Guardada en un archivo cifrado (no hay llavero disponible)." };
   return { ok: true, message: MSG[where] };
@@ -62,12 +62,12 @@ export async function saveApiKey(_: FormState, fd: FormData): Promise<FormState>
 
 export async function removeApiKey() {
   await deleteSecret("anthropic_api_key");
-  audit(readProfile()?.correo ?? "owner", "api_key_borrada");
+  await audit((await readProfile())?.correo ?? "owner", "api_key_borrada");
   refresh();
 }
 
 export async function saveSettings(_: FormState, fd: FormData): Promise<FormState> {
-  const current = readSettings();
+  const current = await readSettings();
   const parsed = SettingsSchema.safeParse({
     ...current,
     presupuestoBusquedaUsd: Number(fd.get("presupuestoBusquedaUsd")),
@@ -76,7 +76,7 @@ export async function saveSettings(_: FormState, fd: FormData): Promise<FormStat
     busquedasSimultaneas: Number(fd.get("busquedasSimultaneas") ?? current.busquedasSimultaneas),
   });
   if (!parsed.success) return { error: parsed.error.issues[0].message };
-  writeSettings(parsed.data);
+  await writeSettings(parsed.data);
   refresh();
   return { ok: true, message: "Ajustes guardados." };
 }
@@ -84,24 +84,24 @@ export async function saveSettings(_: FormState, fd: FormData): Promise<FormStat
 /* ---------- Prospectos ---------- */
 
 export async function createDraft(prospectId: number, sinVariables = true): Promise<FormState> {
-  const profile = requireProfile();
-  const p = get<{ project_id: number; estado: string; lista: string }>("SELECT project_id, estado, lista FROM prospects WHERE id = ?", prospectId);
+  const profile = await requireProfile();
+  const p = await get<{ project_id: number; estado: string; lista: string }>("SELECT project_id, estado, lista FROM prospects WHERE id = ?", prospectId);
   if (!p) return { error: "Prospecto no encontrado." };
   if (p.lista === "descartado") return { error: "está descartado." };
   if (!["investigado", "en_espera"].includes(p.estado)) return { error: p.estado === "borrador" ? "ya tiene borrador." : "ya fue contactado." };
-  if (get("SELECT 1 FROM messages WHERE prospect_id = ? AND estado IN ('borrador','aprobado')", prospectId))
+  if (await get("SELECT 1 FROM messages WHERE prospect_id = ? AND estado IN ('borrador','aprobado')", prospectId))
     return { error: "Ya tiene un borrador." };
-  const d = buildDraft(prospectId, profile, { sinVariables });
+  const d = await buildDraft(prospectId, profile, { sinVariables });
   if (!d.para) return { error: "No tiene correo verificado. Úsalo como contacto de WhatsApp." };
-  const blocker = contactBlocker(d.para, p.project_id, prospectId);
+  const blocker = await contactBlocker(d.para, p.project_id, prospectId);
   if (blocker) return { error: blocker };
-  tx(() => {
-    run(
+  await tx(async () => {
+    await run(
       `INSERT INTO messages (prospect_id, canal, direccion, template_id, template_version, para, asunto, cuerpo, cuerpo_original, validacion_json, estado)
        VALUES (?, 'correo', 'salida', ?, ?, ?, ?, ?, ?, ?, 'borrador')`,
       prospectId, d.templateId, d.templateVersion, d.para, d.asunto, d.cuerpo, d.cuerpo, JSON.stringify(d.issues),
     );
-    run("UPDATE prospects SET estado = 'borrador', actualizado_en = datetime('now') WHERE id = ?", prospectId);
+    await run("UPDATE prospects SET estado = 'borrador', actualizado_en = datetime('now') WHERE id = ?", prospectId);
   });
   refresh();
   return { ok: true, message: "Borrador creado." };
@@ -109,35 +109,35 @@ export async function createDraft(prospectId: number, sinVariables = true): Prom
 
 /** Registra que el usuario ya mandó el WhatsApp desde su teléfono (la app no envía WhatsApp). */
 export async function markWhatsappSent(prospectId: number, texto: string, telefono: string): Promise<FormState> {
-  const profile = requireProfile();
+  const profile = await requireProfile();
   const tel = z.string().regex(/^\d{10,13}$/).safeParse(telefono);
   if (!tel.success) return { error: "Teléfono no válido." };
-  const p = get<{ estado: string }>("SELECT estado FROM prospects WHERE id = ?", prospectId);
+  const p = await get<{ estado: string }>("SELECT estado FROM prospects WHERE id = ?", prospectId);
   if (!p) return { error: "Prospecto no encontrado." };
   const tanda = `WhatsApp ${new Date().toLocaleDateString("es-MX", { day: "2-digit", month: "short" })}`;
-  tx(() => {
-    run(
+  await tx(async () => {
+    await run(
       `INSERT INTO messages (prospect_id, canal, direccion, para, asunto, cuerpo, cuerpo_original, estado, enviado_en, aprobado_por, tanda)
        VALUES (?, 'whatsapp', 'salida', ?, 'WhatsApp', ?, ?, 'enviado', datetime('now','localtime'), ?, ?)`,
       prospectId, tel.data, texto.slice(0, 4000), texto.slice(0, 4000), profile.correo, tanda,
     );
-    run("UPDATE prospects SET estado = 'enviado', actualizado_en = datetime('now') WHERE id = ?", prospectId);
+    await run("UPDATE prospects SET estado = 'enviado', actualizado_en = datetime('now') WHERE id = ?", prospectId);
   });
-  audit(profile.correo, "whatsapp_registrado", `${tel.data}`);
+  await audit(profile.correo, "whatsapp_registrado", `${tel.data}`);
   refresh();
   return { ok: true, message: "Registrado como enviado por WhatsApp." };
 }
 
 export async function discardProspect(prospectId: number, motivo: string) {
-  run("UPDATE prospects SET lista = 'descartado', estado = 'descartado', motivo_descarte = ?, actualizado_en = datetime('now') WHERE id = ?", motivo || "Descartado a mano", prospectId);
-  run("UPDATE messages SET estado = 'descartado' WHERE prospect_id = ? AND estado IN ('borrador','aprobado')", prospectId);
+  await run("UPDATE prospects SET lista = 'descartado', estado = 'descartado', motivo_descarte = ?, actualizado_en = datetime('now') WHERE id = ?", motivo || "Descartado a mano", prospectId);
+  await run("UPDATE messages SET estado = 'descartado' WHERE prospect_id = ? AND estado IN ('borrador','aprobado')", prospectId);
   refresh();
 }
 
 export async function postponeProspect(prospectId: number, fecha: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return;
-  run("UPDATE prospects SET estado = 'en_espera', no_contactar_antes_de = ? WHERE id = ?", fecha, prospectId);
-  run("INSERT INTO followups (prospect_id, tipo, fecha, motivo) VALUES (?, 'retomar', ?, 'Pospuesto en la revisión')", prospectId, fecha);
+  await run("UPDATE prospects SET estado = 'en_espera', no_contactar_antes_de = ? WHERE id = ?", fecha, prospectId);
+  await run("INSERT INTO followups (prospect_id, tipo, fecha, motivo) VALUES (?, 'retomar', ?, 'Pospuesto en la revisión')", prospectId, fecha);
   refresh();
 }
 
@@ -147,20 +147,20 @@ export async function updateDraft(_: FormState, fd: FormData): Promise<FormState
   const id = Number(fd.get("id"));
   const asunto = String(fd.get("asunto") ?? "");
   const cuerpo = String(fd.get("cuerpo") ?? "");
-  const m = get<{ project_id: number; ficha_json: string; estado: string }>(
+  const m = await get<{ project_id: number; ficha_json: string; estado: string }>(
     "SELECT p.project_id, p.ficha_json, m.estado FROM messages m JOIN prospects p ON p.id = m.prospect_id WHERE m.id = ?", id);
   if (!m || !["borrador", "aprobado"].includes(m.estado)) return { error: "Este borrador ya no se puede editar." };
-  const issues = validateEmail(asunto, cuerpo, validatorContext(m.project_id, json(m.ficha_json, {})));
+  const issues = validateEmail(asunto, cuerpo, await validatorContext(m.project_id, json(m.ficha_json, {})));
   // La edición guarda el antes (cuerpo_original) y el después: alimenta el aprendizaje de estilo (6.8).
-  run("UPDATE messages SET asunto = ?, cuerpo = ?, validacion_json = ?, estado = 'borrador' WHERE id = ?", asunto, cuerpo, JSON.stringify(issues), id);
+  await run("UPDATE messages SET asunto = ?, cuerpo = ?, validacion_json = ?, estado = 'borrador' WHERE id = ?", asunto, cuerpo, JSON.stringify(issues), id);
   refresh();
   return { ok: true, message: blocks(issues) ? "Guardado. Aún hay reglas que bloquean el envío." : "Guardado." };
 }
 
 export async function discardDraft(messageId: number) {
-  const m = get<{ prospect_id: number }>("SELECT prospect_id FROM messages WHERE id = ?", messageId);
-  run("UPDATE messages SET estado = 'descartado' WHERE id = ?", messageId);
-  if (m) run("UPDATE prospects SET estado = 'investigado' WHERE id = ? AND estado = 'borrador'", m.prospect_id);
+  const m = await get<{ prospect_id: number }>("SELECT prospect_id FROM messages WHERE id = ?", messageId);
+  await run("UPDATE messages SET estado = 'descartado' WHERE id = ?", messageId);
+  if (m) await run("UPDATE prospects SET estado = 'investigado' WHERE id = ? AND estado = 'borrador'", m.prospect_id);
   refresh();
 }
 
@@ -170,18 +170,18 @@ type BatchRow = { id: number; prospect_id: number; para: string; estado: string;
  * Revisión previa a cualquier envío: estado, validador, duplicados y lista de supresión.
  * Recibe exactamente la lista que el usuario vio (sección 9, "aprobación por lote").
  */
-function checkBatch(projectId: number, messageIds: number[]): { rows: BatchRow[] } | { error: string } {
+async function checkBatch(projectId: number, messageIds: number[]): Promise<{ rows: BatchRow[] } | { error: string }> {
   const ids = z.array(z.number().int()).min(1).parse(messageIds);
   const problems: string[] = [];
   const rows: BatchRow[] = [];
   for (const id of ids) {
-    const r = get<BatchRow & { para: string | null }>(
+    const r = await get<BatchRow & { para: string | null }>(
       `SELECT m.id, m.prospect_id, m.para, m.estado, m.validacion_json, m.asunto, m.cuerpo, m.gmail_draft_id, o.nombre
        FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id WHERE m.id = ? AND p.project_id = ?`, id, projectId);
     if (!r || !["borrador", "aprobado"].includes(r.estado)) { problems.push("Un borrador cambió; recarga la lista."); continue; }
     if (!r.para) { problems.push(`${r.nombre}: sin destinatario.`); continue; }
     if (blocks(json(r.validacion_json, []))) problems.push(`${r.nombre}: tiene reglas sin resolver.`);
-    const b = contactBlocker(r.para, projectId, r.prospect_id);
+    const b = await contactBlocker(r.para, projectId, r.prospect_id);
     if (b) problems.push(`${r.nombre}: ${b}`);
     rows.push(r as BatchRow);
   }
@@ -192,18 +192,18 @@ function checkBatch(projectId: number, messageIds: number[]): { rows: BatchRow[]
  * Registrar como enviado (modo sin Gmail): el usuario lo mandó desde su correo.
  */
 export async function markSent(projectId: number, messageIds: number[]): Promise<FormState> {
-  const profile = requireProfile();
-  const check = checkBatch(projectId, messageIds);
+  const profile = await requireProfile();
+  const check = await checkBatch(projectId, messageIds);
   if ("error" in check) return { error: check.error };
   const rows = check.rows;
 
   const tanda = `Tanda ${new Date().toLocaleDateString("es-MX", { day: "2-digit", month: "short" })}`;
-  tx(() => {
+  await tx(async () => {
     for (const r of rows) {
-      run("UPDATE messages SET estado = 'enviado', enviado_en = datetime('now','localtime'), aprobado_por = ?, tanda = ? WHERE id = ?", profile.correo, nombreLoteDeMensaje(r.id) ?? tanda, r.id);
-      run("UPDATE prospects SET estado = 'enviado', actualizado_en = datetime('now') WHERE id = ?", r.prospect_id);
+      await run("UPDATE messages SET estado = 'enviado', enviado_en = datetime('now','localtime'), aprobado_por = ?, tanda = ? WHERE id = ?", profile.correo, await nombreLoteDeMensaje(r.id) ?? tanda, r.id);
+      await run("UPDATE prospects SET estado = 'enviado', actualizado_en = datetime('now') WHERE id = ?", r.prospect_id);
     }
-    audit(profile.correo, "marcar_enviados", `${rows.length} correos: ${rows.map((r) => r.para).join(", ")}`);
+    await audit(profile.correo, "marcar_enviados", `${rows.length} correos: ${rows.map((r) => r.para).join(", ")}`);
   });
   refresh();
   return { ok: true, message: `${rows.length} registrado(s) como enviado(s).` };
@@ -230,7 +230,7 @@ export async function recordReply(_: FormState, fd: FormData): Promise<FormState
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const r = parsed.data;
   try {
-    recordReplyEvent({ messageId: r.messageId, clasificacion: r.clasificacion, resumen: r.resumen, quien: r.quien, pide: r.pide });
+    await recordReplyEvent({ messageId: r.messageId, clasificacion: r.clasificacion, resumen: r.resumen, quien: r.quien, pide: r.pide });
   } catch (e) {
     return { error: (e as Error).message };
   }
@@ -240,12 +240,12 @@ export async function recordReply(_: FormState, fd: FormData): Promise<FormState
 
 const Indicacion = z.string().trim().max(500).optional();
 
-function fichaDeVerdad(projectId: number) {
-  return get<{ si: string; no: string; pend: string }>(
+async function fichaDeVerdad(projectId: number) {
+  return (await get<{ si: string; no: string; pend: string }>(
     `SELECT group_concat(CASE WHEN tipo='si_afirmar' THEN '- ' || afirmacion END, char(10)) si,
             group_concat(CASE WHEN tipo IN ('no_afirmar','no_mencionar') THEN '- ' || afirmacion END, char(10)) no,
             group_concat(CASE WHEN tipo='pendiente' THEN '- ' || afirmacion END, char(10)) pend
-     FROM product_facts WHERE project_id = ?`, projectId)!;
+     FROM product_facts WHERE project_id = ?`, projectId))!;
 }
 
 const GUIA_CLASIF: Record<string, string> = {
@@ -260,16 +260,16 @@ const GUIA_CLASIF: Record<string, string> = {
 };
 
 async function redactar(opts: { system: string; prompt: string; paso: string; previa?: string | null; indicacion?: string }) {
-  const profile = requireProfile();
+  const profile = await requireProfile();
   const extra = opts.indicacion
     ? `\n\nBorrador anterior:\n${opts.previa ?? "(ninguno)"}\n\nCambio que pide ${profile.nombre}: ${opts.indicacion}\nReescribe aplicando ese cambio.`
     : "";
   return llmWrite({ tier: "alto", paso: opts.paso, system: opts.system, prompt: opts.prompt + extra });
 }
 
-function systemRespuesta(projectId: number, tarea: string) {
-  const profile = requireProfile();
-  const f = fichaDeVerdad(projectId);
+async function systemRespuesta(projectId: number, tarea: string) {
+  const profile = await requireProfile();
+  const f = await fichaDeVerdad(projectId);
   return `${tarea} Escribes en nombre de ${profile.nombre} (${profile.empresa}).
 Reglas: breve, cálido y sin urgencia; mismo nivel de formalidad que el prospecto; una sola propuesta de horario si propones llamada, con la hora del prospecto y la tuya (zona ${Intl.DateTimeFormat().resolvedOptions().timeZone}); sin enlaces ni dominios en el cuerpo; cierra con "Saludos cordiales," sin escribir el nombre (lo pone la firma).
 Solo afirma funciones de la lista SÍ. Si algo toca NO o PENDIENTE, no lo prometas y agrega al final una línea que empiece con "[REVISAR]" explicando qué hay que confirmar.
@@ -289,7 +289,7 @@ ${f.pend ?? "(vacío)"}`;
 export async function suggestReply(replyId: number, indicacion?: string): Promise<FormState> {
   const ind = Indicacion.safeParse(indicacion);
   if (!ind.success) return { error: "La indicación es demasiado larga." };
-  const r = get<{ resumen: string; pide: string | null; quien_respondio: string | null; clasificacion: string; sugerencia: string | null; project_id: number; nombre: string; asunto: string; cuerpo: string }>(
+  const r = await get<{ resumen: string; pide: string | null; quien_respondio: string | null; clasificacion: string; sugerencia: string | null; project_id: number; nombre: string; asunto: string; cuerpo: string }>(
     `SELECT r.resumen, r.pide, r.quien_respondio, r.clasificacion, r.sugerencia, p.project_id, o.nombre, m.asunto, m.cuerpo
      FROM reply_events r JOIN messages m ON m.id = r.message_id JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE r.id = ?`, replyId);
@@ -298,7 +298,7 @@ export async function suggestReply(replyId: number, indicacion?: string): Promis
   try {
     const text = await redactar({
       paso: "respuesta_tono_espejo",
-      system: systemRespuesta(r.project_id, "Redactas respuestas cortas a prospectos que contestaron un correo comercial. No más largo que su mensaje salvo que pida información; responde solo lo que preguntó."),
+      system: await systemRespuesta(r.project_id, "Redactas respuestas cortas a prospectos que contestaron un correo comercial. No más largo que su mensaje salvo que pida información; responde solo lo que preguntó."),
       prompt: `Prospecto: ${r.nombre}
 Quién respondió: ${r.quien_respondio ?? "sin nombre"}
 Tipo de respuesta: ${r.clasificacion}. ${GUIA_CLASIF[r.clasificacion] ?? GUIA_CLASIF.otro}
@@ -312,7 +312,7 @@ Escribe solo el cuerpo de la respuesta.`,
       previa: r.sugerencia,
       indicacion: ind.data || undefined,
     });
-    run("UPDATE reply_events SET sugerencia = ? WHERE id = ?", text, replyId);
+    await run("UPDATE reply_events SET sugerencia = ? WHERE id = ?", text, replyId);
     refresh();
     return { ok: true };
   } catch (e) {
@@ -324,7 +324,7 @@ Escribe solo el cuerpo de la respuesta.`,
 export async function setFollowupDays(dias: number): Promise<FormState> {
   const n = z.number().int().min(1).max(60).safeParse(dias);
   if (!n.success) return { error: "Escribe un número de días entre 1 y 60." };
-  writeSettings({ ...readSettings(), diasSeguimiento: n.data });
+  await writeSettings({ ...await readSettings(), diasSeguimiento: n.data });
   refresh();
   return { ok: true, message: `Seguimiento a los ${n.data} días.` };
 }
@@ -333,7 +333,7 @@ export async function setFollowupDays(dias: number): Promise<FormState> {
 export async function suggestThreadFollowup(replyId: number, indicacion?: string): Promise<FormState> {
   const ind = Indicacion.safeParse(indicacion);
   if (!ind.success) return { error: "La indicación es demasiado larga." };
-  const r = get<{ message_id: number; project_id: number; nombre: string; clasificacion: string; resumen: string; asunto: string; cuerpo: string; gmail_thread_id: string | null; seguimiento: string | null }>(
+  const r = await get<{ message_id: number; project_id: number; nombre: string; clasificacion: string; resumen: string; asunto: string; cuerpo: string; gmail_thread_id: string | null; seguimiento: string | null }>(
     `SELECT m.id message_id, p.project_id, o.nombre, r.clasificacion, r.resumen, m.asunto, m.cuerpo, m.gmail_thread_id, m.seguimiento
      FROM reply_events r JOIN messages m ON m.id = r.message_id JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE r.id = ?`, replyId);
@@ -363,7 +363,7 @@ export async function suggestThreadFollowup(replyId: number, indicacion?: string
   try {
     const text = await redactar({
       paso: "seguimiento_hilo",
-      system: systemRespuesta(r.project_id, "Lees una conversación de correo con un prospecto y redactas el siguiente mensaje, en el mismo hilo. Breve, natural y coherente con todo lo que ya se dijo; no repitas lo que ya se explicó ni contradigas lo que se prometió."),
+      system: await systemRespuesta(r.project_id, "Lees una conversación de correo con un prospecto y redactas el siguiente mensaje, en el mismo hilo. Breve, natural y coherente con todo lo que ya se dijo; no repitas lo que ya se explicó ni contradigas lo que se prometió."),
       prompt: `Prospecto: ${r.nombre}
 Clasificación de su respuesta: ${r.clasificacion}. ${GUIA_CLASIF[r.clasificacion] ?? ""}
 
@@ -375,7 +375,7 @@ Escribe solo el cuerpo del mensaje.`,
       previa: r.seguimiento,
       indicacion: ind.data || undefined,
     });
-    run("UPDATE messages SET seguimiento = ? WHERE id = ?", text, r.message_id);
+    await run("UPDATE messages SET seguimiento = ? WHERE id = ?", text, r.message_id);
     refresh();
     return { ok: true };
   } catch (e) {
@@ -387,7 +387,7 @@ Escribe solo el cuerpo del mensaje.`,
 export async function suggestFollowup(messageId: number, indicacion?: string): Promise<FormState> {
   const ind = Indicacion.safeParse(indicacion);
   if (!ind.success) return { error: "La indicación es demasiado larga." };
-  const m = get<{ project_id: number; nombre: string; asunto: string; cuerpo: string; seguimiento: string | null; dias: number; canal: string }>(
+  const m = await get<{ project_id: number; nombre: string; asunto: string; cuerpo: string; seguimiento: string | null; dias: number; canal: string }>(
     `SELECT p.project_id, o.nombre, m.asunto, m.cuerpo, m.seguimiento, m.canal, CAST(julianday('now') - julianday(m.enviado_en) AS INTEGER) dias
      FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE m.id = ? AND m.estado = 'enviado' AND m.direccion = 'salida'`, messageId);
@@ -396,8 +396,8 @@ export async function suggestFollowup(messageId: number, indicacion?: string): P
     const text = await redactar({
       paso: "seguimiento",
       system: m.canal === "whatsapp"
-        ? systemRespuesta(m.project_id, "Redactas un seguimiento por WhatsApp a un mensaje comercial que no tuvo respuesta. Dos o tres líneas, cálido y natural como un mensaje de WhatsApp; sin asunto ni \"Saludos cordiales\"; no repitas el mensaje original ni culpes al prospecto por no contestar; termina con una pregunta fácil de responder.").replace(/; cierra con "Saludos cordiales,"[^;.]*/, "")
-        : systemRespuesta(m.project_id, "Redactas un seguimiento corto a un correo comercial que no tuvo respuesta. Tres a cinco líneas, en el mismo hilo; no repitas el correo original ni culpes al prospecto por no contestar; aporta un ángulo nuevo o una pregunta fácil de responder."),
+        ? (await systemRespuesta(m.project_id, "Redactas un seguimiento por WhatsApp a un mensaje comercial que no tuvo respuesta. Dos o tres líneas, cálido y natural como un mensaje de WhatsApp; sin asunto ni \"Saludos cordiales\"; no repitas el mensaje original ni culpes al prospecto por no contestar; termina con una pregunta fácil de responder.")).replace(/; cierra con "Saludos cordiales,"[^;.]*/, "")
+        : await systemRespuesta(m.project_id, "Redactas un seguimiento corto a un correo comercial que no tuvo respuesta. Tres a cinco líneas, en el mismo hilo; no repitas el correo original ni culpes al prospecto por no contestar; aporta un ángulo nuevo o una pregunta fácil de responder."),
       prompt: `Prospecto: ${m.nombre}
 Días desde el envío: ${m.dias}
 
@@ -408,7 +408,7 @@ Escribe solo el texto del seguimiento.`,
       previa: m.seguimiento,
       indicacion: ind.data || undefined,
     });
-    run("UPDATE messages SET seguimiento = ? WHERE id = ?", text, messageId);
+    await run("UPDATE messages SET seguimiento = ? WHERE id = ?", text, messageId);
     refresh();
     return { ok: true };
   } catch (e) {
@@ -420,7 +420,7 @@ Escribe solo el texto del seguimiento.`,
 export async function makeBrochure(replyId: number, indicacion?: string): Promise<FormState> {
   const ind = Indicacion.safeParse(indicacion);
   if (!ind.success) return { error: "La indicación es demasiado larga." };
-  requireProfile();
+  await requireProfile();
   try {
     await generarBrochure(replyId, ind.data || undefined);
     refresh();
@@ -433,10 +433,10 @@ export async function makeBrochure(replyId: number, indicacion?: string): Promis
 /* ---------- Búsqueda ---------- */
 
 export async function startSearch(_: FormState, fd: FormData): Promise<FormState> {
-  requireProfile();
+  await requireProfile();
   const segmentId = Number(fd.get("segmentId"));
   const cuantos = Math.max(1, Math.min(25, Number(fd.get("cuantos") ?? 10)));
-  const presupuesto = Math.max(0.2, Math.min(50, Number(fd.get("presupuesto") ?? readSettings().presupuestoBusquedaUsd)));
+  const presupuesto = Math.max(0.2, Math.min(50, Number(fd.get("presupuesto") ?? (await readSettings()).presupuestoBusquedaUsd)));
   const c = String(fd.get("canal") ?? "correo");
   const canal: CanalBusqueda = c === "whatsapp" || c === "cualquiera" ? c : "correo";
   try {
@@ -450,7 +450,7 @@ export async function startSearch(_: FormState, fd: FormData): Promise<FormState
 
 /** Vuelve a lanzar una búsqueda terminada con los mismos parámetros, sin repetir prospectos. */
 export async function repeatSearch(jobId: number): Promise<FormState> {
-  requireProfile();
+  await requireProfile();
   try {
     await repeatSearchJob(jobId);
   } catch (e) {
@@ -461,7 +461,7 @@ export async function repeatSearch(jobId: number): Promise<FormState> {
 }
 
 export async function cancelJob(jobId: number): Promise<FormState> {
-  cancelJobImpl(jobId);
+  await cancelJobImpl(jobId);
   refresh();
   return { ok: true, message: "Búsqueda cancelada. Lo encontrado se queda." };
 }
@@ -474,30 +474,30 @@ export async function saveGmailClient(_: FormState, fd: FormData): Promise<FormS
   if (!/\.apps\.googleusercontent\.com$/.test(clientId)) return { error: "El Client ID termina en .apps.googleusercontent.com." };
   if (clientSecret.length < 10) return { error: "Pega el Client secret del mismo cliente OAuth." };
   await saveGmailClientImpl(clientId, clientSecret);
-  audit(readProfile()?.correo ?? "owner", "gmail_cliente_guardado");
+  await audit((await readProfile())?.correo ?? "owner", "gmail_cliente_guardado");
   refresh();
   return { ok: true, message: "Guardado en el llavero. Ahora conecta tu cuenta." };
 }
 
 export async function disconnectGmail() {
   await gmailDisconnect();
-  audit(readProfile()?.correo ?? "owner", "gmail_desconectado");
+  await audit((await readProfile())?.correo ?? "owner", "gmail_desconectado");
   refresh();
 }
 
-const gmailLabel = (projectId: number) => {
-  const p = get<{ nombre: string; config_json: string }>("SELECT nombre, config_json FROM projects WHERE id = ?", projectId)!;
+const gmailLabel = async (projectId: number) => {
+  const p = (await get<{ nombre: string; config_json: string }>("SELECT nombre, config_json FROM projects WHERE id = ?", projectId))!;
   return json<{ gmail?: { etiqueta?: string } }>(p.config_json, {}).gmail?.etiqueta ?? `Prospección/${p.nombre}`;
 };
 
 async function upsertGmailDraft(r: BatchRow, fromName: string, label: string): Promise<string> {
   if (r.gmail_draft_id && (await gmailApi.draftExists(r.gmail_draft_id))) {
-    const d = await gmailApi.updateDraft(r.gmail_draft_id, { to: r.para, subject: r.asunto, body: r.cuerpo, fromName, images: imagenesDeMensaje(r.id) });
-    run("UPDATE messages SET gmail_message_id = ?, gmail_thread_id = ? WHERE id = ?", d.messageId, d.threadId, r.id);
+    const d = await gmailApi.updateDraft(r.gmail_draft_id, { to: r.para, subject: r.asunto, body: r.cuerpo, fromName, images: await imagenesDeMensaje(r.id) });
+    await run("UPDATE messages SET gmail_message_id = ?, gmail_thread_id = ? WHERE id = ?", d.messageId, d.threadId, r.id);
     return d.draftId;
   }
-  const d = await gmailApi.createDraft({ to: r.para, subject: r.asunto, body: r.cuerpo, fromName, labelName: label, images: imagenesDeMensaje(r.id) });
-  run("UPDATE messages SET gmail_draft_id = ?, gmail_message_id = ?, gmail_thread_id = ? WHERE id = ?", d.draftId, d.messageId, d.threadId, r.id);
+  const d = await gmailApi.createDraft({ to: r.para, subject: r.asunto, body: r.cuerpo, fromName, labelName: label, images: await imagenesDeMensaje(r.id) });
+  await run("UPDATE messages SET gmail_draft_id = ?, gmail_message_id = ?, gmail_thread_id = ? WHERE id = ?", d.draftId, d.messageId, d.threadId, r.id);
   return d.draftId;
 }
 
@@ -506,7 +506,7 @@ async function gmailPriorProblems(rows: BatchRow[]): Promise<string[]> {
   const out: string[] = [];
   for (const r of rows) {
     const t = await gmailApi.priorThread(r.para);
-    const own = get<{ c: number }>("SELECT COUNT(*) c FROM messages WHERE id = ? AND gmail_thread_id = ?", r.id, t ?? "")!.c;
+    const own = (await get<{ c: number }>("SELECT COUNT(*) c FROM messages WHERE id = ? AND gmail_thread_id = ?", r.id, t ?? ""))!.c;
     if (t && !own) out.push(`${r.nombre}: ya hay un hilo en Gmail con ${r.para} o su dominio.`);
   }
   return out;
@@ -514,13 +514,13 @@ async function gmailPriorProblems(rows: BatchRow[]): Promise<string[]> {
 
 /** Crea o actualiza los borradores en Gmail, etiquetados. No envía. */
 export async function pushDraftsToGmail(projectId: number, messageIds: number[]): Promise<FormState> {
-  const profile = requireProfile();
-  const check = checkBatch(projectId, messageIds);
+  const profile = await requireProfile();
+  const check = await checkBatch(projectId, messageIds);
   if ("error" in check) return { error: check.error };
   try {
     const prior = await gmailPriorProblems(check.rows);
     if (prior.length) return { error: prior.join(" ") };
-    const label = gmailLabel(projectId);
+    const label = await gmailLabel(projectId);
     for (const r of check.rows) await upsertGmailDraft(r, profile.nombre, label);
   } catch (e) {
     return { error: (e as Error).message };
@@ -539,11 +539,11 @@ export async function pushDraftsToGmail(projectId: number, messageIds: number[])
  */
 export async function sendViaGmail(projectId: number, messageIds: number[], opts: { verificar?: boolean } = {}): Promise<FormState> {
   const verificar = opts.verificar ?? true;
-  const profile = requireProfile();
-  const check = checkBatch(projectId, messageIds);
+  const profile = await requireProfile();
+  const check = await checkBatch(projectId, messageIds);
   // Hilo previo, supresión o reglas solo afectan a ese correo.
   if ("error" in check) return { error: check.error };
-  const label = gmailLabel(projectId);
+  const label = await gmailLabel(projectId);
   const tanda = `Tanda ${new Date().toLocaleDateString("es-MX", { day: "2-digit", month: "short" })}`;
   const enviados: string[] = [];
   let verificacion = "";
@@ -555,17 +555,17 @@ export async function sendViaGmail(projectId: number, messageIds: number[], opts
     for (const r of check.rows) {
       const draftId = await upsertGmailDraft(r, profile.nombre, label);
       const s = await gmailApi.sendDraft(draftId, label);
-      run(
+      await run(
         "UPDATE messages SET estado = 'enviado', enviado_en = datetime('now','localtime'), aprobado_por = ?, tanda = ?, gmail_message_id = ?, gmail_thread_id = ? WHERE id = ?",
-        from, nombreLoteDeMensaje(r.id) ?? tanda, s.messageId, s.threadId, r.id,
+        from, await nombreLoteDeMensaje(r.id) ?? tanda, s.messageId, s.threadId, r.id,
       );
-      run("UPDATE prospects SET estado = 'enviado', actualizado_en = datetime('now') WHERE id = ?", r.prospect_id);
-      audit(from, "correo_enviado", `${r.para} · ${r.asunto}`);
+      await run("UPDATE prospects SET estado = 'enviado', actualizado_en = datetime('now') WHERE id = ?", r.prospect_id);
+      await audit(from, "correo_enviado", `${r.para} · ${r.asunto}`);
       enviados.push(r.para);
       if (enviados.length === 1 && verificar) {
         const v = await gmailApi.verifySent(s.messageId, firma);
         verificacion = v.ok ? "El primero salió limpio: sin redirecciones y con firma." : `Revisa el primero: ${v.problemas.join("; ")}.`;
-        run("UPDATE messages SET verificacion = ? WHERE id = ?", verificacion, r.id);
+        await run("UPDATE messages SET verificacion = ? WHERE id = ?", verificacion, r.id);
         if (!firma) verificacion += " Tu cuenta de Gmail no tiene firma configurada.";
       }
     }
@@ -582,12 +582,12 @@ export async function sendViaGmail(projectId: number, messageIds: number[], opts
 
 /** Manda una copia a tu propio buzón para ver cómo llega (las pruebas van a buzones propios). */
 export async function sendTestToMe(messageId: number): Promise<FormState> {
-  const profile = requireProfile();
-  const m = get<{ asunto: string; cuerpo: string }>("SELECT asunto, cuerpo FROM messages WHERE id = ?", messageId);
+  const profile = await requireProfile();
+  const m = await get<{ asunto: string; cuerpo: string }>("SELECT asunto, cuerpo FROM messages WHERE id = ?", messageId);
   if (!m) return { error: "Borrador no encontrado." };
   try {
     const me = await gmailApi.account();
-    const d = await gmailApi.createDraft({ to: me, subject: `[Prueba] ${m.asunto}`, body: m.cuerpo, fromName: profile.nombre, images: imagenesDeMensaje(messageId) });
+    const d = await gmailApi.createDraft({ to: me, subject: `[Prueba] ${m.asunto}`, body: m.cuerpo, fromName: profile.nombre, images: await imagenesDeMensaje(messageId) });
     const s = await gmailApi.sendDraft(d.draftId);
     const v = await gmailApi.verifySent(s.messageId, Boolean(await gmailApi.signature()));
     return { ok: true, message: `Prueba enviada a ${me}. ${v.ok ? "Salió limpia." : v.problemas.join("; ")}` };
@@ -615,18 +615,18 @@ export async function syncInbox(projectId: number): Promise<FormState> {
 /** Revisión humana de una clasificación automática. */
 export async function confirmReply(replyId: number, clasificacion: string): Promise<FormState> {
   const c = z.enum(["interesado", "acuse", "no_ahora", "no", "rebote", "auto_respuesta", "vacia", "baja", "otro"]).parse(clasificacion);
-  const r = get<{ message_id: number; resumen: string; quien_respondio: string | null; en_copia: string | null; pide: string | null; fecha: string; gmail_message_id: string | null; clasificacion: string }>(
+  const r = await get<{ message_id: number; resumen: string; quien_respondio: string | null; en_copia: string | null; pide: string | null; fecha: string; gmail_message_id: string | null; clasificacion: string }>(
     "SELECT * FROM reply_events WHERE id = ?", replyId);
   if (!r) return { error: "No encontrada." };
-  if (c === r.clasificacion) run("UPDATE reply_events SET revisado_por_humano = 1 WHERE id = ?", replyId);
+  if (c === r.clasificacion) await run("UPDATE reply_events SET revisado_por_humano = 1 WHERE id = ?", replyId);
   else {
     // Deshacer la supresión que pudo poner una clasificación automática equivocada.
     if (["no", "baja"].includes(r.clasificacion) && !["no", "baja"].includes(c)) {
-      const para = get<{ para: string | null }>("SELECT para FROM messages WHERE id = ?", r.message_id)?.para;
-      if (para) run("DELETE FROM suppression_list WHERE (valor = lower(?) OR valor = ?) AND motivo IN ('pidió baja','no interesado')", para, domainOf(para));
+      const para = (await get<{ para: string | null }>("SELECT para FROM messages WHERE id = ?", r.message_id))?.para;
+      if (para) await run("DELETE FROM suppression_list WHERE (valor = lower(?) OR valor = ?) AND motivo IN ('pidió baja','no interesado')", para, domainOf(para));
     }
-    run("DELETE FROM reply_events WHERE id = ?", replyId);
-    recordReplyEvent({
+    await run("DELETE FROM reply_events WHERE id = ?", replyId);
+    await recordReplyEvent({
       messageId: r.message_id, clasificacion: c, resumen: r.resumen, fecha: r.fecha, quien: r.quien_respondio, enCopia: r.en_copia,
       pide: (r.pide as "info" | "llamada" | "reunion" | "nada" | null) ?? null, gmailMessageId: r.gmail_message_id,
     });
@@ -643,7 +643,7 @@ export async function importProjectMd(_: FormState, fd: FormData): Promise<FormS
   if (file.size > 1_000_000) return { error: "El archivo es demasiado grande para ser un proyecto." };
   try {
     const doc = parseMarkdown(await file.text());
-    const r = importProject(doc);
+    const r = await importProject(doc);
     refresh();
     return { ok: true, message: r.nuevo ? `Proyecto “${doc.nombre}” importado.` : `Proyecto “${doc.nombre}” actualizado; sus prospectos y mensajes se conservan.` };
   } catch (e) {
@@ -658,7 +658,7 @@ export async function saveProject(doc: ProjectDoc, existingSlug: string | null):
   if (existingSlug) clean.slug = existingSlug;
   else {
     let slug = slugify(clean.nombre);
-    for (let i = 2; get("SELECT 1 FROM projects WHERE slug = ?", slug); i++) slug = `${slugify(clean.nombre)}-${i}`;
+    for (let i = 2; await get("SELECT 1 FROM projects WHERE slug = ?", slug); i++) slug = `${slugify(clean.nombre)}-${i}`;
     clean.slug = slug;
   }
   if (!clean.gmailEtiqueta) clean.gmailEtiqueta = `Prospección/${clean.nombre}`;
@@ -667,7 +667,7 @@ export async function saveProject(doc: ProjectDoc, existingSlug: string | null):
   const claves = parsed.data.pesos.map((p) => p.clave);
   if (new Set(claves).size !== claves.length) return { error: "Hay dos atributos del perfil con la misma clave." };
   try {
-    importProject(parsed.data as ProjectDoc);
+    await importProject(parsed.data as ProjectDoc);
   } catch (e) {
     return { error: (e as Error).message };
   }
@@ -677,11 +677,11 @@ export async function saveProject(doc: ProjectDoc, existingSlug: string | null):
 
 /** Guarda en el directorio los correos elegidos de una carga y, si traen proyecto, los agrega como prospectos. */
 export async function importarCarga(filas: unknown[]): Promise<FormState & { directorio?: number; prospectos?: number }> {
-  requireProfile();
+  await requireProfile();
   const parsed = z.array(FilaImport).max(2000).safeParse(filas);
   if (!parsed.success) return { error: "Hay filas con datos inválidos." };
-  const r = importarFilas(parsed.data);
-  audit(readProfile()?.correo ?? "owner", "carga_directorio", `${r.directorio} correos, ${r.prospectos} prospectos`);
+  const r = await importarFilas(parsed.data);
+  await audit((await readProfile())?.correo ?? "owner", "carga_directorio", `${r.directorio} correos, ${r.prospectos} prospectos`);
   refresh();
   return {
     ok: true,
@@ -703,26 +703,26 @@ const CambiosCarga = z.object({
 
 /** Guarda lo que cambia en una carga (proyectos elegidos, ideas, agregados, título). */
 export async function guardarCambiosCarga(id: number, cambios: unknown): Promise<FormState> {
-  requireProfile();
+  await requireProfile();
   const d = CambiosCarga.safeParse(cambios);
   if (!d.success || !Number.isInteger(id)) return { error: "No se pudo guardar la carga." };
-  actualizarCarga(id, d.data);
+  await actualizarCarga(id, d.data);
   if (d.data.titulo) refresh();
   return { ok: true };
 }
 
 /** Quita una carga del historial. Lo que ya se agregó al directorio se queda. */
 export async function eliminarCarga(id: number): Promise<FormState> {
-  requireProfile();
+  await requireProfile();
   if (!Number.isInteger(id)) return { error: "Carga inválida." };
-  run("DELETE FROM cargas WHERE id = ?", id);
+  await run("DELETE FROM cargas WHERE id = ?", id);
   refresh();
   return { ok: true };
 }
 
 /** Vuelve a pensar las ideas de proyecto o segmento con los correos que siguen sin proyecto. */
 export async function repensarIdeas(filas: unknown[]): Promise<FormState & { ideas?: IdeaProyecto[] }> {
-  requireProfile();
+  await requireProfile();
   const d = z
     .array(z.object({ correo: z.string().max(320), negocio: z.string().max(300), giro: z.string().max(500).optional(), descripcion: z.string().max(1000), idea: z.string().max(1000) }))
     .max(5000)
@@ -730,7 +730,7 @@ export async function repensarIdeas(filas: unknown[]): Promise<FormState & { ide
   if (!d.success) return { error: "Datos inválidos." };
   if (!d.data.length) return { ok: true, ideas: [] };
   try {
-    const ideas = await agruparIdeas(d.data as Registro[], readProfile()?.empresa ?? "", proyectosParaClasificar());
+    const ideas = await agruparIdeas(d.data as Registro[], (await readProfile())?.empresa ?? "", await proyectosParaClasificar());
     return { ok: true, ideas };
   } catch (e) {
     return { error: e instanceof NoApiKeyError ? e.message : (e as Error).message };
@@ -739,12 +739,12 @@ export async function repensarIdeas(filas: unknown[]): Promise<FormState & { ide
 
 /** Agrega una idea de la carga como segmento nuevo de un proyecto existente. */
 export async function crearSegmentoDesdeIdea(slug: string, titulo: string, idea: string): Promise<FormState & { segmento?: string }> {
-  requireProfile();
+  await requireProfile();
   const d = z.object({ slug: z.string().min(1).max(120), titulo: z.string().max(200), idea: z.string().trim().min(10).max(4000) }).safeParse({ slug, titulo, idea });
   if (!d.success) return { error: "La idea es muy corta." };
   try {
     const segmento = await agregarSegmento(d.data.slug, d.data.titulo, d.data.idea);
-    audit(readProfile()?.correo ?? "owner", "segmento_desde_carga", `${d.data.slug}: ${segmento}`);
+    await audit((await readProfile())?.correo ?? "owner", "segmento_desde_carga", `${d.data.slug}: ${segmento}`);
     refresh();
     return { ok: true, segmento, message: `Segmento "${segmento}" agregado.` };
   } catch (e) {
@@ -753,7 +753,7 @@ export async function crearSegmentoDesdeIdea(slug: string, titulo: string, idea:
 }
 
 export async function crearProyectoDesdeIdea(idea: string): Promise<FormState & { slug?: string; nombre?: string; icono?: string | null; color?: string | null }> {
-  requireProfile();
+  await requireProfile();
   const texto = z.string().trim().min(10).max(4000).safeParse(idea);
   if (!texto.success) return { error: "La idea es muy corta." };
   let doc: ProjectDoc = { ...emptyDoc() };
@@ -783,41 +783,41 @@ export async function improveField(campo: string, etiqueta: string, valor: strin
 
 /** Arma una tanda con los borradores que eligió la pantalla (los siguientes N sin tanda). */
 export async function armarTanda(projectId: number, ids: number[]): Promise<FormState & { loteId?: number }> {
-  requireProfile();
+  await requireProfile();
   const d = z.array(z.number().int()).min(1).max(500).safeParse(ids);
   if (!d.success) return { error: "No hay borradores para la tanda." };
-  const r = armarLote(projectId, d.data);
+  const r = await armarLote(projectId, d.data);
   if (!r.n) return { error: "Esos borradores ya están en una tanda." };
   refresh();
   return { ok: true, loteId: r.id, message: `${r.nombre}: ${r.n} borrador(es).` };
 }
 
 export async function deshacerTanda(loteId: number): Promise<FormState> {
-  requireProfile();
-  deshacerLote(z.number().int().parse(loteId));
+  await requireProfile();
+  await deshacerLote(z.number().int().parse(loteId));
   refresh();
   return { ok: true };
 }
 
 export async function renombrarTanda(loteId: number, nombre: string): Promise<FormState> {
-  requireProfile();
+  await requireProfile();
   const n = z.string().trim().min(1).max(80).safeParse(nombre);
   if (!n.success) return { error: "Escribe un nombre." };
-  renombrarLote(z.number().int().parse(loteId), n.data);
+  await renombrarLote(z.number().int().parse(loteId), n.data);
   refresh();
   return { ok: true };
 }
 
 export async function quitarImagenTanda(loteId: number, archivo: string): Promise<FormState> {
-  requireProfile();
-  quitarImagen(z.number().int().parse(loteId), z.string().max(60).parse(archivo));
+  await requireProfile();
+  await quitarImagen(z.number().int().parse(loteId), z.string().max(60).parse(archivo));
   refresh();
   return { ok: true };
 }
 
 /** Aplica la misma indicación a todos los borradores de la tanda (el validador vuelve a revisar cada uno). */
 export async function cambiarTanda(loteId: number, indicacion: string): Promise<FormState> {
-  requireProfile();
+  await requireProfile();
   const t = z.string().trim().min(3).max(1000).safeParse(indicacion);
   if (!t.success) return { error: "Escribe qué quieres cambiar." };
   try {
@@ -844,7 +844,7 @@ export async function createDraftsBulk(prospectIds: number[], sinVariables = tru
     const r = await createDraft(id, sinVariables);
     if (r?.ok) creados++;
     else {
-      const n = get<{ nombre: string }>("SELECT o.nombre FROM prospects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = ?", id)?.nombre ?? `#${id}`;
+      const n = (await get<{ nombre: string }>("SELECT o.nombre FROM prospects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = ?", id))?.nombre ?? `#${id}`;
       saltados.push(`${n}: ${r?.error ?? "no se pudo"}`);
     }
   }
@@ -860,14 +860,14 @@ export async function createDraftsBulk(prospectIds: number[], sinVariables = tru
 export async function tagProspects(projectId: number, prospectIds: number[], nombre: string): Promise<FormState> {
   const ids = z.array(z.number().int()).min(1).max(500).parse(prospectIds);
   if (!nombre.trim()) return { error: "Escribe el nombre de la etiqueta." };
-  const labelId = userTag(projectId, nombre);
-  for (const id of ids) if (get("SELECT 1 FROM prospects WHERE id = ? AND project_id = ?", id, projectId)) tagProspect(id, labelId);
+  const labelId = await userTag(projectId, nombre);
+  for (const id of ids) if (await get("SELECT 1 FROM prospects WHERE id = ? AND project_id = ?", id, projectId)) await tagProspect(id, labelId);
   refresh();
   return { ok: true, message: `Etiqueta “${nombre.trim()}” aplicada a ${ids.length}.` };
 }
 
 export async function untagProspect(prospectId: number, labelId: number) {
-  run("DELETE FROM label_links WHERE prospect_id = ? AND label_id = ? AND label_id IN (SELECT id FROM labels WHERE tipo = 'usuario')", prospectId, labelId);
+  await run("DELETE FROM label_links WHERE prospect_id = ? AND label_id = ? AND label_id IN (SELECT id FROM labels WHERE tipo = 'usuario')", prospectId, labelId);
   refresh();
 }
 
@@ -884,41 +884,41 @@ export async function saveSegment(projectId: number, segmentId: number | null, i
   if (!p.success) return { error: p.error.issues[0].message };
   const { nombre, definicion, consultas } = p.data;
   if (segmentId) {
-    const s = get<{ id: number }>("SELECT id FROM segments WHERE id = ? AND project_id = ?", segmentId, projectId);
+    const s = await get<{ id: number }>("SELECT id FROM segments WHERE id = ? AND project_id = ?", segmentId, projectId);
     if (!s) return { error: "Segmento no encontrado." };
-    run("UPDATE segments SET nombre = ?, definicion = ?, consultas_json = ? WHERE id = ?", nombre, definicion, JSON.stringify(consultas), segmentId);
+    await run("UPDATE segments SET nombre = ?, definicion = ?, consultas_json = ? WHERE id = ?", nombre, definicion, JSON.stringify(consultas), segmentId);
   } else {
     // El segmento nuevo usa el gancho y la plantilla del proyecto.
-    const hook = get<{ id: number }>("SELECT id FROM hooks WHERE project_id = ? ORDER BY id LIMIT 1", projectId);
-    const tpl = get<{ id: number }>("SELECT id FROM templates WHERE project_id = ? AND canal = 'correo' AND estado = 'activa' ORDER BY id LIMIT 1", projectId);
-    run("INSERT INTO segments (project_id, nombre, definicion, consultas_json, hook_id, template_id) VALUES (?, ?, ?, ?, ?, ?)",
+    const hook = await get<{ id: number }>("SELECT id FROM hooks WHERE project_id = ? ORDER BY id LIMIT 1", projectId);
+    const tpl = await get<{ id: number }>("SELECT id FROM templates WHERE project_id = ? AND canal = 'correo' AND estado = 'activa' ORDER BY id LIMIT 1", projectId);
+    await run("INSERT INTO segments (project_id, nombre, definicion, consultas_json, hook_id, template_id) VALUES (?, ?, ?, ?, ?, ?)",
       projectId, nombre, definicion, JSON.stringify(consultas), hook?.id ?? null, tpl?.id ?? null);
   }
-  audit(readProfile()?.correo ?? "owner", segmentId ? "segmento_editado" : "segmento_creado", nombre);
+  await audit((await readProfile())?.correo ?? "owner", segmentId ? "segmento_editado" : "segmento_creado", nombre);
   refresh();
   return { ok: true, message: segmentId ? "Segmento guardado." : "Segmento agregado." };
 }
 
 export async function archiveSegment(projectId: number, segmentId: number): Promise<FormState> {
-  run("UPDATE segments SET estado = 'archivado' WHERE id = ? AND project_id = ?", segmentId, projectId);
+  await run("UPDATE segments SET estado = 'archivado' WHERE id = ? AND project_id = ?", segmentId, projectId);
   refresh();
   return { ok: true, message: "Segmento archivado. Sus prospectos y búsquedas se conservan." };
 }
 
 /** Quita las variables sin llenar de los borradores (frases sin dato) y los vuelve a validar. */
 export async function removeDraftVariables(projectId: number, messageIds?: number[]): Promise<FormState> {
-  const rows = all<{ id: number; asunto: string; cuerpo: string; nombre: string; ficha_json: string }>(
+  const rows = (await all<{ id: number; asunto: string; cuerpo: string; nombre: string; ficha_json: string }>(
     `SELECT m.id, m.asunto, m.cuerpo, o.nombre, p.ficha_json FROM messages m JOIN prospects p ON p.id = m.prospect_id
      JOIN organizations o ON o.id = p.organization_id
      WHERE p.project_id = ? AND m.estado IN ('borrador','aprobado') AND (m.cuerpo LIKE '%{%}%' OR m.asunto LIKE '%{%}%')`,
     projectId,
-  ).filter((r) => !messageIds || messageIds.includes(r.id));
+  )).filter((r) => !messageIds || messageIds.includes(r.id));
   if (!rows.length) return { ok: true, message: "No hay borradores con variables." };
-  tx(() => {
+  await tx(async () => {
     for (const r of rows) {
       const s = stripMissing(r.asunto, r.cuerpo, r.nombre);
-      const issues = validateEmail(s.asunto, s.cuerpo, validatorContext(projectId, json(r.ficha_json, {})));
-      run("UPDATE messages SET asunto = ?, cuerpo = ?, validacion_json = ? WHERE id = ?", s.asunto, s.cuerpo, JSON.stringify(issues), r.id);
+      const issues = validateEmail(s.asunto, s.cuerpo, await validatorContext(projectId, json(r.ficha_json, {})));
+      await run("UPDATE messages SET asunto = ?, cuerpo = ?, validacion_json = ? WHERE id = ?", s.asunto, s.cuerpo, JSON.stringify(issues), r.id);
     }
   });
   refresh();
@@ -932,21 +932,21 @@ export async function fixDrafts(projectId: number, arreglos: { regla: string; id
   for (const a of lista) for (const id of a.ids) porId.set(id, [...(porId.get(id) ?? []), a.regla]);
   if (!porId.size) return { ok: true, message: "Nada que arreglar." };
   let n = 0;
-  tx(() => {
+  await tx(async () => {
     for (const [id, reglas] of porId) {
-      const r = get<{ asunto: string; cuerpo: string; nombre: string; ficha_json: string }>(
+      const r = await get<{ asunto: string; cuerpo: string; nombre: string; ficha_json: string }>(
         `SELECT m.asunto, m.cuerpo, o.nombre, p.ficha_json FROM messages m JOIN prospects p ON p.id = m.prospect_id
          JOIN organizations o ON o.id = p.organization_id WHERE m.id = ? AND p.project_id = ? AND m.estado IN ('borrador','aprobado')`,
         id, projectId);
       if (!r) continue;
       const s = aplicarArreglos(r.asunto, r.cuerpo, reglas, r.nombre);
       if (s.asunto === r.asunto && s.cuerpo === r.cuerpo) continue;
-      const issues = validateEmail(s.asunto, s.cuerpo, validatorContext(projectId, json(r.ficha_json, {})));
-      run("UPDATE messages SET asunto = ?, cuerpo = ?, validacion_json = ?, estado = 'borrador' WHERE id = ?", s.asunto, s.cuerpo, JSON.stringify(issues), id);
+      const issues = validateEmail(s.asunto, s.cuerpo, await validatorContext(projectId, json(r.ficha_json, {})));
+      await run("UPDATE messages SET asunto = ?, cuerpo = ?, validacion_json = ?, estado = 'borrador' WHERE id = ?", s.asunto, s.cuerpo, JSON.stringify(issues), id);
       n++;
     }
   });
-  audit(readProfile()?.correo ?? "owner", "borradores_arreglados", `${n} borradores: ${lista.map((a) => a.regla).join(", ")}`);
+  await audit((await readProfile())?.correo ?? "owner", "borradores_arreglados", `${n} borradores: ${lista.map((a) => a.regla).join(", ")}`);
   refresh();
   return { ok: true, message: n ? `${n} borrador(es) arreglado(s).` : "No hubo cambios." };
 }
@@ -957,7 +957,7 @@ export async function fixDrafts(projectId: number, arreglos: { regla: string; id
 export async function applyAssistant(projectId: number, propuestas: Propuesta[]): Promise<FormState> {
   const ps = z.array(z.object({ tipo: z.string() }).passthrough()).max(300).parse(propuestas) as unknown as Propuesta[];
   const partes: string[] = [];
-  const e = applyEdits(projectId, ps);
+  const e = await applyEdits(projectId, ps);
   if (e.borradores) partes.push(`${e.borradores} borrador(es) editado(s)`);
   if (e.plantillas) partes.push(`${e.plantillas} plantilla(s) actualizada(s)`);
   const errores: string[] = [];
@@ -969,7 +969,7 @@ export async function applyAssistant(projectId: number, propuestas: Propuesta[])
     } else if (p.tipo === "descartar_borradores") {
       let n = 0;
       for (const id of p.ids) {
-        if (!get("SELECT 1 FROM messages m JOIN prospects p ON p.id = m.prospect_id WHERE m.id = ? AND p.project_id = ? AND m.estado IN ('borrador','aprobado')", id, projectId)) continue;
+        if (!await get("SELECT 1 FROM messages m JOIN prospects p ON p.id = m.prospect_id WHERE m.id = ? AND p.project_id = ? AND m.estado IN ('borrador','aprobado')", id, projectId)) continue;
         await discardDraft(id);
         n++;
       }
@@ -979,7 +979,7 @@ export async function applyAssistant(projectId: number, propuestas: Propuesta[])
       if (r?.ok) partes.push(`etiqueta “${p.etiqueta}” en ${p.prospectIds.length}`);
     }
   }
-  audit("asistente", "aplicar", JSON.stringify(ps.map((p) => p.tipo)));
+  await audit("asistente", "aplicar", JSON.stringify(ps.map((p) => p.tipo)));
   refresh();
   if (!partes.length) return { error: errores.join(" ") || "No se aplicó nada: los elementos cambiaron. Vuelve a pedirlo." };
   return { ok: true, message: `Listo: ${partes.join(", ")}.`, error: errores.length ? errores.join(" ") : undefined };

@@ -33,8 +33,8 @@ export async function POST(req: Request) {
           texto = d.texto;
           archivos = d.archivo;
         }
-        const proyectos = proyectosParaClasificar();
-        const empresa = readProfile()?.empresa ?? "";
+        const proyectos = await proyectosParaClasificar();
+        const empresa = (await readProfile())?.empresa ?? "";
         const slugs = new Set(proyectos.map((p) => p.slug));
         const tabla = leerEstructurado(texto);
         let crudos: Parameters<typeof normalizar>[0] = [];
@@ -85,7 +85,7 @@ export async function POST(req: Request) {
             send({ tipo: "progreso", hechos, total: partes.length });
           }
         }
-        const registros: Registro[] = normalizar(crudos, slugs);
+        const registros: Registro[] = await normalizar(crudos, slugs);
         if (!registros.length) {
           send({ tipo: "vacio" });
           return;
@@ -94,7 +94,7 @@ export async function POST(req: Request) {
         send({ tipo: "pensando" });
         if (b.data.cargaId) {
           const ideas = sinProyecto.length ? await agruparIdeas(sinProyecto, empresa, proyectos).catch(() => []) : [];
-          const n = agregarACarga(b.data.cargaId, registros, ideas);
+          const n = await agregarACarga(b.data.cargaId, registros, ideas);
           send({ tipo: "agregado", id: b.data.cargaId, nuevos: n });
           return;
         }
@@ -102,7 +102,7 @@ export async function POST(req: Request) {
           sinProyecto.length ? agruparIdeas(sinProyecto, empresa, proyectos).catch(() => []) : Promise.resolve([]),
           b.data.titulo || tituloSugerido(texto.slice(0, 4000), archivos),
         ]);
-        const id = guardarCarga(titulo, archivos, { registros, ideas, asignado: Object.fromEntries(registros.map((r) => [r.correo, r.proyecto])), agregados: [], segmentos: {} });
+        const id = await guardarCarga(titulo, archivos, { registros, ideas, asignado: Object.fromEntries(registros.map((r) => [r.correo, r.proyecto])), agregados: [], segmentos: {} });
         send({ tipo: "guardado", id });
       } catch (e) {
         send({ tipo: "error", error: e instanceof Error ? e.message : String(e) });

@@ -12,8 +12,8 @@ export async function GET(req: NextRequest) {
   if (!state || !code) return back("Respuesta incompleta de Google.");
   try {
     const email = await handleCallback(state, code);
-    audit(email, "gmail_conectado");
-    const perfil = readProfile()?.correo?.toLowerCase();
+    await audit(email, "gmail_conectado");
+    const perfil = (await readProfile())?.correo?.toLowerCase();
     return back(perfil && perfil !== email.toLowerCase() ? `Conectado como ${email}, que no es el correo de tu perfil (${perfil}).` : `Conectado como ${email}.`);
   } catch (e) {
     return back((e as Error).message);

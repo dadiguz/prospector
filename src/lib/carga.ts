@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { all, get, run, tx } from "./db";
+import { all, get, insert, run, tx } from "./db";
 import { extract } from "./llm";
 import { norm, domainOf, isFreeMail, detectEstado } from "./text";
 
@@ -172,7 +172,7 @@ export function esMismoRubro(giro: string) {
   return RUBRO_PROPIO.test(giro);
 }
 
-export async function clasificarGiros(grupos: Crudo[][], proyectos: ReturnType<typeof proyectosParaClasificar>, empresa: string): Promise<Map<number, ClasGiro>> {
+export async function clasificarGiros(grupos: Crudo[][], proyectos: Awaited<ReturnType<typeof proyectosParaClasificar>>, empresa: string): Promise<Map<number, ClasGiro>> {
   const lista = proyectos.map((p) => `- ${p.slug}: ${p.nombre}. ${p.propuesta_valor.slice(0, 300)}\n  Segmentos: ${p.segmentos ?? "(ninguno)"}`).join("\n");
   const datos = grupos
     .map((g, i) => `${i}. ${g[0].giro || "(sin giro)"} — ${g.length} negocio(s), p. ej. ${g.slice(0, 3).map((r) => r.negocio || r.correo).join("; ")}${g[0].descripcion && g[0].descripcion !== g[0].giro ? ` (${g[0].descripcion})` : ""}`)
@@ -224,8 +224,8 @@ export function trozos(texto: string): string[] {
   return out;
 }
 
-export function proyectosParaClasificar() {
-  return all<{ slug: string; nombre: string; propuesta_valor: string; segmentos: string }>(
+export async function proyectosParaClasificar() {
+  return await all<{ slug: string; nombre: string; propuesta_valor: string; segmentos: string }>(
     `SELECT p.slug, p.nombre, p.propuesta_valor,
        (SELECT group_concat(s.nombre, ' | ') FROM segments s WHERE s.project_id = p.id AND s.estado = 'activo') segmentos
      FROM projects p WHERE p.estado <> 'archivado' ORDER BY p.id`,
@@ -250,7 +250,7 @@ const Extraccion = z.object({
   ),
 });
 
-export async function clasificarTrozo(trozo: string, proyectos: ReturnType<typeof proyectosParaClasificar>, empresa: string) {
+export async function clasificarTrozo(trozo: string, proyectos: Awaited<ReturnType<typeof proyectosParaClasificar>>, empresa: string) {
   const lista = proyectos.map((p) => `- ${p.slug}: ${p.nombre}. ${p.propuesta_valor.slice(0, 300)}\n  Segmentos: ${p.segmentos ?? "(ninguno)"}`).join("\n");
   const { data } = await extract({
     tier: "medio",
@@ -285,7 +285,7 @@ const Ideas = z.object({
     .describe("Máximo 4 ideas; agrupa por afinidad"),
 });
 
-export async function agruparIdeas(sinProyecto: Registro[], empresa: string, proyectos: ReturnType<typeof proyectosParaClasificar> = []): Promise<IdeaProyecto[]> {
+export async function agruparIdeas(sinProyecto: Registro[], empresa: string, proyectos: Awaited<ReturnType<typeof proyectosParaClasificar>> = []): Promise<IdeaProyecto[]> {
   if (!sinProyecto.length) return [];
   // Se agrupa por giro: así alcanza aunque sean cientos de negocios.
   const grupos = new Map<string, Registro[]>();
@@ -321,7 +321,7 @@ ${proyectos.map((p) => `- ${p.slug}: ${p.nombre}. ${p.propuesta_valor.slice(0, 2
 }
 
 /** Limpia, quita repetidos y marca los que ya están en la base o rebotaron. */
-export function normalizar(crudos: (Omit<Registro, "ya_existe" | "rebote" | "giro"> & { giro?: string })[], slugs: Set<string>): Registro[] {
+export async function normalizar(crudos: (Omit<Registro, "ya_existe" | "rebote" | "giro"> & { giro?: string })[], slugs: Set<string>): Promise<Registro[]> {
   const vistos = new Set<string>();
   const out: Registro[] = [];
   for (const r of crudos) {
@@ -329,8 +329,8 @@ export function normalizar(crudos: (Omit<Registro, "ya_existe" | "rebote" | "gir
     if (!EMAIL.test(correo) || vistos.has(correo)) continue;
     vistos.add(correo);
     const proyecto = slugs.has(r.proyecto) ? r.proyecto : ["sin_info", "mismo_rubro"].includes(r.proyecto) ? r.proyecto : "ninguno";
-    const ya = get<{ estado: string }>("SELECT estado FROM contacts WHERE canal = 'correo' AND lower(valor) = ? ORDER BY estado = 'reboto' DESC LIMIT 1", correo);
-    const sup = get("SELECT 1 FROM suppression_list WHERE tipo = 'correo' AND lower(valor) = ? AND motivo LIKE '%rebot%'", correo);
+    const ya = await get<{ estado: string }>("SELECT estado FROM contacts WHERE canal = 'correo' AND lower(valor) = ? ORDER BY estado = 'reboto' DESC LIMIT 1", correo);
+    const sup = await get("SELECT 1 FROM suppression_list WHERE tipo = 'correo' AND lower(valor) = ? AND motivo LIKE '%rebot%'", correo);
     out.push({ ...r, giro: r.giro || r.descripcion, correo, proyecto, ya_existe: !!ya, rebote: ya?.estado === "reboto" || !!sup });
   }
   return out;
@@ -353,42 +353,42 @@ export type FilaImport = z.infer<typeof FilaImport>;
  * Guarda en el directorio (organización + contacto) y, si se eligió proyecto, como prospecto
  * "por revisar" en ese proyecto. No crea borradores ni envía nada.
  */
-export function importarFilas(filas: FilaImport[]): { directorio: number; prospectos: number; omitidos: string[] } {
+export async function importarFilas(filas: FilaImport[]): Promise<{ directorio: number; prospectos: number; omitidos: string[] }> {
   let directorio = 0;
   let prospectos = 0;
   const omitidos: string[] = [];
-  tx(() => {
+  await tx(async () => {
     for (const f of filas) {
       const correo = f.correo.toLowerCase().trim();
-      const rebote = get<{ estado: string }>("SELECT estado FROM contacts WHERE canal = 'correo' AND lower(valor) = ? AND estado = 'reboto'", correo);
+      const rebote = await get<{ estado: string }>("SELECT estado FROM contacts WHERE canal = 'correo' AND lower(valor) = ? AND estado = 'reboto'", correo);
       if (rebote) { omitidos.push(`${correo}: rebotó antes`); continue; }
       const nn = norm(f.negocio);
       const dom = domainOf(correo);
       let org =
-        get<{ id: number }>("SELECT id FROM organizations WHERE nombre_norm = ?", nn) ??
-        (dom && !isFreeMail(dom) ? get<{ id: number }>("SELECT o.id FROM organizations o, json_each(o.dominios_json) j WHERE j.value = ?", dom) : undefined);
+        await get<{ id: number }>("SELECT id FROM organizations WHERE nombre_norm = ?", nn) ??
+        (dom && !isFreeMail(dom) ? await get<{ id: number }>("SELECT o.id FROM organizations o, json_each(o.dominios_json) j WHERE j.value = ?", dom) : undefined);
       if (!org) {
-        const id = Number(run(
-          "INSERT INTO organizations (nombre, nombre_norm, dominios_json, ciudad, estado, tipo) VALUES (?, ?, ?, ?, ?, ?)",
-          f.negocio, nn, JSON.stringify(dom && !isFreeMail(dom) ? [dom] : []), f.ciudad || null, f.estado || detectEstado(f.ciudad) || null, f.descripcion || null,
-        ).lastInsertRowid);
+        const id = await insert(
+        "INSERT INTO organizations (nombre, nombre_norm, dominios_json, ciudad, estado, tipo) VALUES (?, ?, ?, ?, ?, ?)",
+        f.negocio, nn, JSON.stringify(dom && !isFreeMail(dom) ? [dom] : []), f.ciudad || null, f.estado || detectEstado(f.ciudad) || null, f.descripcion || null,
+      );
         org = { id };
       }
-      if (!get("SELECT 1 FROM contacts WHERE organization_id = ? AND canal = 'correo' AND lower(valor) = ?", org.id, correo)) {
-        run("INSERT INTO contacts (organization_id, canal, valor, url_fuente, fecha_visto, estado, nota) VALUES (?, 'correo', ?, 'carga manual', date('now'), 'valido', 'Cargado al directorio')", org.id, correo);
+      if (!await get("SELECT 1 FROM contacts WHERE organization_id = ? AND canal = 'correo' AND lower(valor) = ?", org.id, correo)) {
+        await run("INSERT INTO contacts (organization_id, canal, valor, url_fuente, fecha_visto, estado, nota) VALUES (?, 'correo', ?, 'carga manual', date('now'), 'valido', 'Cargado al directorio')", org.id, correo);
         directorio++;
       }
       if (!f.proyecto) continue;
-      const p = get<{ id: number }>("SELECT id FROM projects WHERE slug = ?", f.proyecto);
+      const p = await get<{ id: number }>("SELECT id FROM projects WHERE slug = ?", f.proyecto);
       if (!p) { omitidos.push(`${correo}: el proyecto ya no existe`); continue; }
-      if (get("SELECT 1 FROM prospects WHERE project_id = ? AND organization_id = ?", p.id, org.id)) { omitidos.push(`${f.negocio}: ya era prospecto de ese proyecto`); continue; }
-      const seg = f.segmento ? get<{ id: number }>("SELECT id FROM segments WHERE project_id = ? AND nombre = ?", p.id, f.segmento) : undefined;
+      if (await get("SELECT 1 FROM prospects WHERE project_id = ? AND organization_id = ?", p.id, org.id)) { omitidos.push(`${f.negocio}: ya era prospecto de ese proyecto`); continue; }
+      const seg = f.segmento ? await get<{ id: number }>("SELECT id FROM segments WHERE project_id = ? AND nombre = ?", p.id, f.segmento) : undefined;
       const ficha = {
         nombre: f.negocio, sitio_web: f.sitio || null, ciudad: f.ciudad || null, estado: f.estado || null, pais: "MX",
         tipo: f.descripcion, correo, fuente_del_correo: "Carga manual al directorio", whatsapp: f.telefono || null,
         n: f.negocio, lugar: [f.ciudad, f.estado].filter(Boolean).join(", "),
       };
-      run(
+      await run(
         "INSERT INTO prospects (project_id, organization_id, segment_id, ficha_json, lista, estado) VALUES (?, ?, ?, ?, 'B', 'investigado')",
         p.id, org.id, seg?.id ?? null, JSON.stringify(ficha),
       );
@@ -406,9 +406,9 @@ const SegmentoNuevo = z.object({
 
 /** Agrega a un proyecto existente un segmento hecho a partir de una idea. Devuelve su nombre. */
 export async function agregarSegmento(slug: string, titulo: string, idea: string): Promise<string> {
-  const p = get<{ id: number; nombre: string; propuesta_valor: string }>("SELECT id, nombre, propuesta_valor FROM projects WHERE slug = ?", slug);
+  const p = await get<{ id: number; nombre: string; propuesta_valor: string }>("SELECT id, nombre, propuesta_valor FROM projects WHERE slug = ?", slug);
   if (!p) throw new Error("El proyecto ya no existe.");
-  const existentes = all<{ nombre: string; definicion: string; hook_id: number | null; template_id: number | null }>(
+  const existentes = await all<{ nombre: string; definicion: string; hook_id: number | null; template_id: number | null }>(
     "SELECT nombre, definicion, hook_id, template_id FROM segments WHERE project_id = ? AND estado = 'activo' ORDER BY id", p.id,
   );
   const { data } = await extract({
@@ -426,7 +426,7 @@ ${existentes.map((s) => `- ${s.nombre}: ${s.definicion}`).join("\n") || "(ningun
   });
   const nombre = existentes.some((s) => s.nombre === data.nombre) ? `${data.nombre} (nuevo)` : data.nombre;
   const base = existentes[0];
-  run(
+  await run(
     "INSERT INTO segments (project_id, nombre, definicion, consultas_json, hook_id, template_id) VALUES (?, ?, ?, ?, ?, ?)",
     p.id, nombre, data.definicion, JSON.stringify(data.consultas.slice(0, 8)), base?.hook_id ?? null, base?.template_id ?? null,
   );
@@ -457,24 +457,22 @@ export async function tituloSugerido(muestra: string, archivos: string): Promise
   }
 }
 
-export function guardarCarga(titulo: string, archivos: string, e: EstadoCarga): number {
-  return Number(
-    run(
+export async function guardarCarga(titulo: string, archivos: string, e: EstadoCarga): Promise<number> {
+  return await insert(
       "INSERT INTO cargas (titulo, archivos, total, registros_json, ideas_json, asignado_json, agregados_json, segmentos_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       titulo, archivos, e.registros.length, JSON.stringify(e.registros), JSON.stringify(e.ideas), JSON.stringify(e.asignado), JSON.stringify(e.agregados), JSON.stringify(e.segmentos),
-    ).lastInsertRowid,
-  );
+    );
 }
 
-export function listarCargas(): CargaResumen[] {
-  return all<CargaResumen>(
+export async function listarCargas(): Promise<CargaResumen[]> {
+  return await all<CargaResumen>(
     `SELECT id, titulo, archivos, total, json_array_length(agregados_json) agregados, json_array_length(ideas_json) ideas, creado_en
      FROM cargas ORDER BY id DESC`,
   );
 }
 
-export function leerCarga(id: number): (EstadoCarga & { id: number; titulo: string; archivos: string; creado_en: string }) | undefined {
-  const c = get<{ id: number; titulo: string; archivos: string; creado_en: string; registros_json: string; ideas_json: string; asignado_json: string; agregados_json: string; segmentos_json: string }>(
+export async function leerCarga(id: number): Promise<(EstadoCarga & { id: number; titulo: string; archivos: string; creado_en: string }) | undefined> {
+  const c = await get<{ id: number; titulo: string; archivos: string; creado_en: string; registros_json: string; ideas_json: string; asignado_json: string; agregados_json: string; segmentos_json: string }>(
     "SELECT * FROM cargas WHERE id = ?", id,
   );
   if (!c) return undefined;
@@ -485,7 +483,7 @@ export function leerCarga(id: number): (EstadoCarga & { id: number; titulo: stri
   };
 }
 
-export function actualizarCarga(id: number, cambios: Partial<Pick<EstadoCarga, "ideas" | "asignado" | "agregados" | "segmentos">> & { titulo?: string }) {
+export async function actualizarCarga(id: number, cambios: Partial<Pick<EstadoCarga, "ideas" | "asignado" | "agregados" | "segmentos">> & { titulo?: string }) {
   const sets: string[] = [];
   const vals: string[] = [];
   for (const k of ["ideas", "asignado", "agregados", "segmentos"] as const) {
@@ -493,19 +491,19 @@ export function actualizarCarga(id: number, cambios: Partial<Pick<EstadoCarga, "
   }
   if (cambios.titulo !== undefined) { sets.push("titulo = ?"); vals.push(cambios.titulo); }
   if (!sets.length) return;
-  run(`UPDATE cargas SET ${sets.join(", ")}, actualizado_en = datetime('now') WHERE id = ?`, ...vals, id);
+  await run(`UPDATE cargas SET ${sets.join(", ")}, actualizado_en = datetime('now') WHERE id = ?`, ...vals, id);
 }
 
 /** Suma registros nuevos a una carga que ya existe (sin repetir correos). */
-export function agregarACarga(id: number, nuevos: Registro[], ideas: IdeaProyecto[]): number {
-  const c = get<{ registros_json: string; ideas_json: string; asignado_json: string }>("SELECT registros_json, ideas_json, asignado_json FROM cargas WHERE id = ?", id);
+export async function agregarACarga(id: number, nuevos: Registro[], ideas: IdeaProyecto[]): Promise<number> {
+  const c = await get<{ registros_json: string; ideas_json: string; asignado_json: string }>("SELECT registros_json, ideas_json, asignado_json FROM cargas WHERE id = ?", id);
   if (!c) throw new Error("La carga ya no existe.");
   const registros = JSON.parse(c.registros_json) as Registro[];
   const asignado = JSON.parse(c.asignado_json) as Record<string, string>;
   const vistos = new Set(registros.map((r) => r.correo));
   const suma = nuevos.filter((r) => !vistos.has(r.correo));
   for (const r of suma) asignado[r.correo] = r.proyecto;
-  run(
+  await run(
     "UPDATE cargas SET registros_json = ?, asignado_json = ?, ideas_json = ?, total = ?, actualizado_en = datetime('now') WHERE id = ?",
     JSON.stringify([...registros, ...suma]), JSON.stringify(asignado), JSON.stringify([...JSON.parse(c.ideas_json), ...ideas].slice(-8)), registros.length + suma.length, id,
   );

@@ -23,22 +23,22 @@ export function channelsFromFicha(f: Record<string, unknown>): { phones: string[
   return { phones: [...phones], instagrams: [...instagrams] };
 }
 
-export function addChannels(orgId: number, f: Record<string, unknown>) {
+export async function addChannels(orgId: number, f: Record<string, unknown>) {
   const { phones, instagrams } = channelsFromFicha(f);
   for (const p of phones)
-    if (!get("SELECT 1 FROM contacts WHERE organization_id = ? AND canal = 'whatsapp' AND replace(replace(replace(valor,' ',''),'-',''),'+','') LIKE ?", orgId, `%${p.slice(-10)}%`))
-      run("INSERT INTO contacts (organization_id, canal, valor, nota) VALUES (?, 'whatsapp', ?, 'extraído de la ficha')", orgId, `+${p}`);
+    if (!await get("SELECT 1 FROM contacts WHERE organization_id = ? AND canal = 'whatsapp' AND replace(replace(replace(valor,' ',''),'-',''),'+','') LIKE ?", orgId, `%${p.slice(-10)}%`))
+      await run("INSERT INTO contacts (organization_id, canal, valor, nota) VALUES (?, 'whatsapp', ?, 'extraído de la ficha')", orgId, `+${p}`);
   for (const ig of instagrams)
-    if (!get("SELECT 1 FROM contacts WHERE organization_id = ? AND canal = 'instagram' AND lower(valor) = lower(?)", orgId, ig))
-      run("INSERT INTO contacts (organization_id, canal, valor, nota) VALUES (?, 'instagram', ?, 'extraído de la ficha')", orgId, ig);
+    if (!await get("SELECT 1 FROM contacts WHERE organization_id = ? AND canal = 'instagram' AND lower(valor) = lower(?)", orgId, ig))
+      await run("INSERT INTO contacts (organization_id, canal, valor, nota) VALUES (?, 'instagram', ?, 'extraído de la ficha')", orgId, ig);
 }
 
 const g = globalThis as unknown as { __channelsDone?: Set<number> };
 /** Una vez por proceso y proyecto: completa los canales de fichas ya guardadas. Idempotente. */
-export function backfillChannels(projectId: number) {
+export async function backfillChannels(projectId: number) {
   g.__channelsDone ??= new Set();
   if (g.__channelsDone.has(projectId)) return;
-  for (const p of all<{ organization_id: number; ficha_json: string }>("SELECT organization_id, ficha_json FROM prospects WHERE project_id = ?", projectId))
-    addChannels(p.organization_id, json(p.ficha_json, {}));
+  for (const p of await all<{ organization_id: number; ficha_json: string }>("SELECT organization_id, ficha_json FROM prospects WHERE project_id = ?", projectId))
+    await addChannels(p.organization_id, json(p.ficha_json, {}));
   g.__channelsDone.add(projectId);
 }

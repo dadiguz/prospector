@@ -32,12 +32,12 @@ const MarcaConfig = z.object({
   referencia: z.object({ titulo: z.string(), texto: z.string() }).nullable().default(null),
 });
 
-function leerMarca(dir: string): Marca {
-  const perfil = readProfile();
-  const leida = MarcaConfig.safeParse(kvJson("marca", "brochure.json") ?? {});
+async function leerMarca(dir: string): Promise<Marca> {
+  const perfil = await readProfile();
+  const leida = MarcaConfig.safeParse(await kvJson("marca", "brochure.json") ?? {});
   const cfg = leida.success ? leida.data : MarcaConfig.parse({});
-  const copiar = (nombre: string) => {
-    const svg = kvGet(`marca:${nombre}`, path.join("marca", nombre));
+  const copiar = async (nombre: string) => {
+    const svg = await kvGet(`marca:${nombre}`, path.join("marca", nombre));
     if (svg == null) return null;
     fs.mkdirSync(path.join(dir, "marca"), { recursive: true });
     fs.writeFileSync(path.join(dir, "marca", nombre), svg);
@@ -46,8 +46,8 @@ function leerMarca(dir: string): Marca {
   const tel = (perfil?.telefono ?? "").replace(/^\+52(\d{3})(\d{3})(\d{4})$/, "+52 $1 $2 $3");
   return {
     empresa: cfg.empresa ?? perfil?.empresa ?? "",
-    logo: copiar("logo.svg"),
-    isotipo: copiar("isotipo.svg"),
+    logo: await copiar("logo.svg"),
+    isotipo: await copiar("isotipo.svg"),
     ubicacion: cfg.ubicacion,
     contacto: { nombre: perfil?.nombre ?? "", telefono: tel, correo: cfg.correo ?? perfil?.correo ?? "", sitio: cfg.sitio },
     referencia: cfg.referencia,
@@ -79,8 +79,8 @@ function numeros(texto: string): Set<number> {
 
 type Fila = { prospect_id: number; nombre: string; ficha_json: string; project_id: number; resumen: string; asunto: string; cuerpo: string };
 
-export function brochureListo(prospectId: number): { pdf: boolean; paginas: number; actualizado: string | null } {
-  const archivos = listarArchivos(carpetaBrochure(prospectId));
+export async function brochureListo(prospectId: number): Promise<{ pdf: boolean; paginas: number; actualizado: string | null }> {
+  const archivos = await listarArchivos(carpetaBrochure(prospectId));
   const pdf = archivos.find((a) => a.nombre === "brochure.pdf");
   if (!pdf) return { pdf: false, paginas: 0, actualizado: null };
   const paginas = archivos.filter((a) => /^pagina-\d+\.png$/.test(a.nombre)).length;
@@ -88,15 +88,15 @@ export function brochureListo(prospectId: number): { pdf: boolean; paginas: numb
 }
 
 export async function generarBrochure(replyId: number, indicacion?: string): Promise<{ prospectId: number }> {
-  const r = get<Fila>(
+  const r = await get<Fila>(
     `SELECT p.id prospect_id, o.nombre, p.ficha_json, p.project_id, r.resumen, m.asunto, m.cuerpo
      FROM reply_events r JOIN messages m ON m.id = r.message_id JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE r.id = ?`, replyId);
   if (!r) throw new Error("Respuesta no encontrada.");
   const ficha = json<Record<string, unknown>>(r.ficha_json, {});
-  const proyecto = get<{ nombre: string; propuesta_valor: string }>("SELECT nombre, propuesta_valor FROM projects WHERE id = ?", r.project_id)!;
-  const facts = all<{ tipo: string; afirmacion: string }>("SELECT tipo, afirmacion FROM product_facts WHERE project_id = ?", r.project_id);
-  const perfil = readProfile();
+  const proyecto = (await get<{ nombre: string; propuesta_valor: string }>("SELECT nombre, propuesta_valor FROM projects WHERE id = ?", r.project_id))!;
+  const facts = await all<{ tipo: string; afirmacion: string }>("SELECT tipo, afirmacion FROM product_facts WHERE project_id = ?", r.project_id);
+  const perfil = await readProfile();
 
   const sitio = String(ficha.sitio_web ?? "");
   const evidencia = (Array.isArray(ficha.evidencia) ? ficha.evidencia : []).map((e) => String((e as { url?: string }).url ?? "")).filter(Boolean);
@@ -140,7 +140,7 @@ export async function generarBrochure(replyId: number, indicacion?: string): Pro
     }),
   );
 
-  const marca = leerMarca(tmp);
+  const marca = await leerMarca(tmp);
   let dominio = "";
   try {
     dominio = new URL(sitio).hostname.replace(/^www\./, "");
@@ -160,7 +160,7 @@ export async function generarBrochure(replyId: number, indicacion?: string): Pro
   await run(bin, [...base, "--no-pdf-header-footer", `--print-to-pdf=${path.join(tmp, "brochure.pdf")}`, url], { timeout: 90_000 });
   if (!fs.existsSync(path.join(tmp, "brochure.pdf"))) throw new Error("Chrome no generó el PDF.");
 
-  subirDirectorio(carpetaBrochure(r.prospect_id), tmp, (n) => /^(brochure\.pdf|pagina-\d+\.png|contenido\.json)$/.test(n));
+  await subirDirectorio(carpetaBrochure(r.prospect_id), tmp, (n) => /^(brochure\.pdf|pagina-\d+\.png|contenido\.json)$/.test(n));
   fs.rmSync(tmp, { recursive: true, force: true });
   return { prospectId: r.prospect_id };
 }

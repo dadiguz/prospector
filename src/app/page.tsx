@@ -9,7 +9,7 @@ import { ImportProjectForm } from "./import-form";
 
 async function HomeContent() {
   await io();
-  const profile = readProfile();
+  const profile = await readProfile();
   if (!profile) redirect("/bienvenida");
   const projects = await listProjects();
 
