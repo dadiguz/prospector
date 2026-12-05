@@ -56,7 +56,8 @@ export async function saveApiKey(_: FormState, fd: FormData): Promise<FormState>
   const where = await setSecret("anthropic_api_key", key);
   audit(readProfile()?.correo ?? "owner", "api_key_guardada", where);
   refresh();
-  return { ok: true, message: where === "llavero" ? "Conectada. Guardada en el llavero del sistema." : "Conectada. Guardada en un archivo cifrado (no hay llavero disponible)." };
+  const MSG = { entorno: "Conectada.", base_cifrada: "Conectada. Guardada cifrada en la base.", llavero: "Conectada. Guardada en el llavero del sistema.", archivo_cifrado: "Conectada. Guardada en un archivo cifrado (no hay llavero disponible)." };
+  return { ok: true, message: MSG[where] };
 }
 
 export async function removeApiKey() {
