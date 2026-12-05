@@ -422,4 +422,19 @@ CREATE TABLE lotes (
 ALTER TABLE messages ADD COLUMN lote_id INTEGER REFERENCES lotes(id);
 `,
   },
+  {
+    id: 10,
+    name: "archivos",
+    sql: /* sql */ `
+CREATE TABLE archivos (
+  id INTEGER PRIMARY KEY,
+  carpeta TEXT NOT NULL,
+  nombre TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  datos BLOB NOT NULL,
+  actualizado_en TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (carpeta, nombre)
+);
+`,
+  },
 ];

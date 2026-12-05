@@ -5,7 +5,8 @@ import { promisify } from "node:util";
 import sharp from "sharp";
 import { z } from "zod";
 import { all, get, json } from "../db";
-import { dataDir } from "../paths";
+import os from "node:os";
+import { listarArchivos, subirDirectorio } from "../archivos";
 import { readProfile } from "../profile";
 import { kvGet, kvJson } from "../kv";
 import { leerSitio, bajarFoto } from "./scrape";
@@ -14,13 +15,13 @@ import { renderBrochure, type Marca } from "./template";
 
 /**
  * Brochure para un prospecto que respondió: lee su sitio, redacta el contenido, baja sus fotos
- * y exporta PDF + una imagen por página. Todo queda en ~/.prospector/brochures/<prospecto>/.
+ * y exporta PDF + una imagen por página. Se arma en una carpeta temporal y queda en la base (archivos "brochures/<prospecto>").
  */
 
 const run = promisify(execFile);
 export const PAGINAS = 6;
 
-export const carpetaBrochure = (prospectId: number) => path.join(dataDir(), "brochures", String(prospectId));
+export const carpetaBrochure = (prospectId: number) => `brochures/${prospectId}`;
 
 /** Marca de quien vende: en la base (kv "marca" y "marca:logo.svg" / "marca:isotipo.svg"), fuera del repo. */
 const MarcaConfig = z.object({
@@ -79,11 +80,11 @@ function numeros(texto: string): Set<number> {
 type Fila = { prospect_id: number; nombre: string; ficha_json: string; project_id: number; resumen: string; asunto: string; cuerpo: string };
 
 export function brochureListo(prospectId: number): { pdf: boolean; paginas: number; actualizado: string | null } {
-  const dir = carpetaBrochure(prospectId);
-  const pdf = path.join(dir, "brochure.pdf");
-  if (!fs.existsSync(pdf)) return { pdf: false, paginas: 0, actualizado: null };
-  const paginas = Array.from({ length: PAGINAS }, (_, i) => fs.existsSync(path.join(dir, `pagina-${i + 1}.png`))).filter(Boolean).length;
-  return { pdf: true, paginas, actualizado: fs.statSync(pdf).mtime.toISOString() };
+  const archivos = listarArchivos(carpetaBrochure(prospectId));
+  const pdf = archivos.find((a) => a.nombre === "brochure.pdf");
+  if (!pdf) return { pdf: false, paginas: 0, actualizado: null };
+  const paginas = archivos.filter((a) => /^pagina-\d+\.png$/.test(a.nombre)).length;
+  return { pdf: true, paginas, actualizado: new Date(pdf.actualizado.replace(" ", "T") + "Z").toISOString() };
 }
 
 export async function generarBrochure(replyId: number, indicacion?: string): Promise<{ prospectId: number }> {
@@ -117,9 +118,7 @@ export async function generarBrochure(replyId: number, indicacion?: string): Pro
   const validos = numeros(paginas.map((p) => p.texto).join(" ") + " " + JSON.stringify(ficha.precios ?? ficha.precio ?? []));
   for (const it of doc.catalogo.items) if (it.precio != null && !validos.has(Math.round(it.precio))) it.precio = null;
 
-  const dir = carpetaBrochure(r.prospect_id);
-  const tmp = `${dir}.tmp`;
-  fs.rmSync(tmp, { recursive: true, force: true });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "brochure-"));
   fs.mkdirSync(path.join(tmp, "fotos"), { recursive: true });
 
   // Solo se bajan las fotos que se usan, reducidas a 1600 px.
@@ -161,8 +160,8 @@ export async function generarBrochure(replyId: number, indicacion?: string): Pro
   await run(bin, [...base, "--no-pdf-header-footer", `--print-to-pdf=${path.join(tmp, "brochure.pdf")}`, url], { timeout: 90_000 });
   if (!fs.existsSync(path.join(tmp, "brochure.pdf"))) throw new Error("Chrome no generó el PDF.");
 
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.renameSync(tmp, dir);
+  subirDirectorio(carpetaBrochure(r.prospect_id), tmp, (n) => /^(brochure\.pdf|pagina-\d+\.png|contenido\.json)$/.test(n));
+  fs.rmSync(tmp, { recursive: true, force: true });
   return { prospectId: r.prospect_id };
 }
 

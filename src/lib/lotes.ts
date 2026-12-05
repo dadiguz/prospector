@@ -1,9 +1,7 @@
-import fs from "node:fs";
-import path from "node:path";
 import sharp from "sharp";
 import { z } from "zod";
 import { all, get, json, run, tx } from "./db";
-import { dataDir } from "./paths";
+import { borrarArchivo, borrarCarpeta, guardarArchivo, leerArchivo } from "./archivos";
 import { extract } from "./llm";
 import { validateEmail } from "./validator";
 import { validatorContext } from "./drafts";
@@ -17,7 +15,7 @@ export type ImagenLote = { archivo: string; nombre: string };
 export type Lote = { id: number; nombre: string; imagenes: ImagenLote[]; borradores: number; enviados: number };
 
 export const MAX_IMAGENES = 3;
-export const carpetaLote = (id: number) => path.join(dataDir(), "lotes", String(id));
+export const carpetaLote = (id: number) => `lotes/${id}`;
 
 export function lotesDelProyecto(projectId: number): Lote[] {
   return all<{ id: number; nombre: string; imagenes_json: string; borradores: number; enviados: number }>(
@@ -56,7 +54,7 @@ export function deshacerLote(id: number) {
     run("UPDATE messages SET lote_id = NULL WHERE lote_id = ? AND estado IN ('borrador','aprobado','descartado')", id);
     if (!get("SELECT 1 FROM messages WHERE lote_id = ?", id)) {
       run("DELETE FROM lotes WHERE id = ?", id);
-      fs.rmSync(carpetaLote(id), { recursive: true, force: true });
+      borrarCarpeta(carpetaLote(id));
     }
   });
 }
@@ -72,10 +70,8 @@ export async function agregarImagen(id: number, datos: Buffer, nombre: string): 
   const actuales = json<ImagenLote[]>(l.imagenes_json, []);
   if (actuales.length >= MAX_IMAGENES) throw new Error(`Máximo ${MAX_IMAGENES} imágenes por tanda.`);
   const salida = await sharp(datos).rotate().resize({ width: 1200, withoutEnlargement: true }).flatten({ background: "#ffffff" }).jpeg({ quality: 82 }).toBuffer();
-  const dir = carpetaLote(id);
-  fs.mkdirSync(dir, { recursive: true });
   const archivo = `img-${Date.now()}.jpg`;
-  fs.writeFileSync(path.join(dir, archivo), salida);
+  guardarArchivo(carpetaLote(id), archivo, salida);
   const img = { archivo, nombre: nombre.replace(/\.[^.]+$/, "").slice(0, 80) || "imagen" };
   run("UPDATE lotes SET imagenes_json = ? WHERE id = ?", JSON.stringify([...actuales, img]), id);
   return img;
@@ -85,7 +81,7 @@ export function quitarImagen(id: number, archivo: string) {
   const l = get<{ imagenes_json: string }>("SELECT imagenes_json FROM lotes WHERE id = ?", id);
   if (!l) return;
   run("UPDATE lotes SET imagenes_json = ? WHERE id = ?", JSON.stringify(json<ImagenLote[]>(l.imagenes_json, []).filter((i) => i.archivo !== archivo)), id);
-  if (/^img-\d+\.jpg$/.test(archivo)) fs.rmSync(path.join(carpetaLote(id), archivo), { force: true });
+  if (/^img-\d+\.jpg$/.test(archivo)) borrarArchivo(carpetaLote(id), archivo);
 }
 
 export type ImagenCorreo = { cid: string; filename: string; mime: string; data: Buffer };
@@ -96,8 +92,8 @@ export function imagenesDeMensaje(messageId: number): ImagenCorreo[] {
   if (!l) return [];
   const out: ImagenCorreo[] = [];
   json<ImagenLote[]>(l.imagenes_json, []).forEach((i, k) => {
-    const f = path.join(carpetaLote(l.id), i.archivo);
-    if (fs.existsSync(f)) out.push({ cid: `img${k}.${l.id}@prospector`, filename: `${i.nombre}.jpg`, mime: "image/jpeg", data: fs.readFileSync(f) });
+    const f = leerArchivo(carpetaLote(l.id), i.archivo);
+    if (f) out.push({ cid: `img${k}.${l.id}@prospector`, filename: `${i.nombre}.jpg`, mime: "image/jpeg", data: f.datos });
   });
   return out;
 }
