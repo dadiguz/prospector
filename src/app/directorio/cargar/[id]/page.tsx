@@ -10,6 +10,7 @@ import { AgenteCarga } from "../agente";
 async function Contenido({ params }: { params: Promise<{ id: string }> }) {
   await connection();
   const { id } = await params;
+  if (!/^\d{1,9}$/.test(id)) notFound();
   const c = await leerCarga(Number(id));
   if (!c) notFound();
   const { id: cid, titulo, archivos, creado_en, ...estado } = c;

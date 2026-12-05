@@ -7,7 +7,7 @@ import { leerArchivo } from "@/lib/archivos";
 export async function GET(req: NextRequest, ctx: RouteContext<"/api/brochure/[prospecto]/[archivo]">) {
   const { prospecto, archivo } = await ctx.params;
   const id = Number(prospecto);
-  if (!Number.isInteger(id) || !/^(brochure\.pdf|pagina-[1-6]\.png)$/.test(archivo)) return new Response("No encontrado", { status: 404 });
+  if (!/^\d{1,9}$/.test(prospecto) || !/^(brochure\.pdf|pagina-[1-6]\.png)$/.test(archivo)) return new Response("No encontrado", { status: 404 });
   const f = await leerArchivo(carpetaBrochure(id), archivo);
   if (!f) return new Response("No encontrado", { status: 404 });
   const org = await get<{ nombre: string }>("SELECT o.nombre FROM prospects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = ?", id);

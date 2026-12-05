@@ -6,7 +6,9 @@ const TIPOS = ["image/jpeg", "image/png", "image/webp", "image/gif", "image/heic
 /** Sube una imagen a la tanda (se ajusta a 1200 px y se guarda como JPG). */
 export async function POST(req: Request, ctx: RouteContext<"/api/lotes/[id]">) {
   await connection();
-  const id = Number((await ctx.params).id);
+  const raw = (await ctx.params).id;
+  if (!/^\d{1,9}$/.test(raw)) return Response.json({ error: "No encontrado" }, { status: 404 });
+  const id = Number(raw);
   const fd = await req.formData().catch(() => null);
   const f = fd?.get("imagen");
   if (!Number.isInteger(id) || !(f instanceof File)) return Response.json({ error: "Falta la imagen." }, { status: 400 });

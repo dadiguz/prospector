@@ -10,7 +10,9 @@ export type HiloMensaje = { de: string; para: string; cc: string | null; fecha: 
 /** Detalle de una respuesta: hilo completo, quién es el prospecto y la sugerencia de respuesta. */
 export async function GET(_req: Request, ctx: RouteContext<"/api/respuestas/[id]">) {
   await connection();
-  const id = Number((await ctx.params).id);
+  const raw = (await ctx.params).id;
+  if (!/^\d{1,9}$/.test(raw)) return Response.json({ error: "No encontrada" }, { status: 404 });
+  const id = Number(raw);
   const r = await get<{
     id: number; clasificacion: string; fecha: string | null; resumen: string; quien_respondio: string | null; en_copia: string | null;
     pide: string | null; sugerencia: string | null; message_id: number;
