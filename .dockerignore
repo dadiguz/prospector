@@ -1,0 +1,15 @@
+node_modules
+.next
+private
+.git
+.env*
+!.env.example
+.claude
+*.tsbuildinfo
+next-env.d.ts
+Dockerfile
+docker-compose.yml
+.dockerignore
+*.db
+*.sqlite
+data

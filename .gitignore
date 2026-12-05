@@ -26,6 +26,7 @@ yarn-error.log*
 
 # Secrets: never commit. The app stores keys in the OS keychain.
 .env*
+!.env.example
 *.key
 credentials*.json
 client_secret*.json

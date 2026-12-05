@@ -18,7 +18,8 @@ export async function importarArchivosViejos() {
     // Otra llamada pudo importarlos mientras esta esperaba su turno.
     if (await get("SELECT 1 FROM kv WHERE key = 'archivos_importados'")) return;
     for (const raiz of ["brochures", "lotes"]) {
-      const base = path.join(dataDir(), raiz);
+      // Carpeta de datos (fuera del proyecto): que el trazado de archivos del build no la siga.
+      const base = path.join(/*turbopackIgnore: true*/ dataDir(), raiz);
       if (!fs.existsSync(base)) continue;
       for (const sub of fs.readdirSync(base)) {
         const dir = path.join(base, sub);

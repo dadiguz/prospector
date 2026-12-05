@@ -1,0 +1,36 @@
+# Ejemplo para probar en local o usar como "Compose" en Dokploy.
+# Las variables se leen de .env (copia .env.example).
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: prospector
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-prospector}
+      POSTGRES_DB: prospector
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prospector -d prospector"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      # Dentro de compose la base se llama "db".
+      DATABASE_URL: postgresql://prospector:${POSTGRES_PASSWORD:-prospector}@db:5432/prospector
+    ports:
+      - "3000:3000"
+    volumes:
+      - datos:/data
+
+volumes:
+  pgdata:
+  datos:

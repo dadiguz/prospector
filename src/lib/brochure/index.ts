@@ -154,6 +154,8 @@ export async function generarBrochure(replyId: number, indicacion?: string): Pro
   const bin = chrome();
   const url = `file://${path.join(tmp, "brochure.html")}`;
   const base = ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--virtual-time-budget=6000"];
+  // En el contenedor Chromium corre sin el sandbox de usuario (Docker no lo permite sin privilegios).
+  if (process.env.PROSPECTOR_CHROME_NO_SANDBOX === "1") base.push("--no-sandbox", "--disable-dev-shm-usage");
   for (let i = 1; i <= PAGINAS; i++) {
     await run(bin, [...base, "--force-device-scale-factor=1", "--window-size=1080,1350", `--screenshot=${path.join(tmp, `pagina-${i}.png`)}`, `${url}?p=${i}`], { timeout: 60_000 });
   }
