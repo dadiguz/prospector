@@ -10,6 +10,10 @@ import { ApiKeyForm, SettingsForm, GmailClientForm, DatosButtons } from "./forms
 import { gmailStatus } from "@/lib/gmail/oauth";
 import { ActionButton } from "@/components/client";
 import { disconnectGmail } from "@/app/actions";
+import { listarLlaves } from "@/lib/api-keys";
+import { Agentes } from "./agentes";
+
+const cuando = (d: Date | null) => (d ? d.toLocaleString("es-MX", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : null);
 
 async function AjustesContent({ searchParams }: PageProps<"/ajustes">) {
   const sp = await searchParams;
@@ -19,6 +23,10 @@ async function AjustesContent({ searchParams }: PageProps<"/ajustes">) {
   const profile = await readProfile();
   const settings = await readSettings();
   const key = await getSecret("anthropic_api_key");
+  const llaves = (await listarLlaves()).map((k) => ({
+    id: k.id, prefijo: k.prefijo, scopes: k.scopes, creada: cuando(k.creado_en) ?? "", ultimoUso: cuando(k.ultimo_uso), revocada: Boolean(k.revocada_en),
+    agente: { id: k.agente_id, nombre: k.agente, avatar: k.avatar },
+  }));
   const uso = await all<{ modelo: string; llamadas: number; costo: number }>(
     "SELECT modelo, COUNT(*) llamadas, SUM(costo_usd) costo FROM usage_log WHERE fecha >= date('now','-30 day') GROUP BY modelo ORDER BY costo DESC",
   );
@@ -83,6 +91,10 @@ async function AjustesContent({ searchParams }: PageProps<"/ajustes">) {
 
       <Section title="Presupuesto y envío">
         <SettingsForm settings={settings} />
+      </Section>
+
+      <Section title="Agentes">
+        <Agentes llaves={llaves} />
       </Section>
 
       <Fold title="Consumo de los últimos 30 días">

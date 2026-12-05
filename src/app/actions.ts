@@ -8,7 +8,7 @@ import { all, audit, get, json, run, tx } from "@/lib/db";
 import { ProfileSchema, readProfile, readSettings, writeProfile, writeSettings, SettingsSchema } from "@/lib/profile";
 import { deleteSecret, setSecret } from "@/lib/secrets";
 import { validateApiKey, write as llmWrite, NoApiKeyError } from "@/lib/llm";
-import { buildDraft, contactBlocker, validatorContext, stripMissing } from "@/lib/drafts";
+import { validatorContext, stripMissing } from "@/lib/drafts";
 import { ARREGLOS_AUTO, aplicarArreglos } from "@/lib/fixes";
 import { blocks, validateEmail } from "@/lib/validator";
 import { recordReplyEvent } from "@/lib/replies";
@@ -25,9 +25,17 @@ import { FilaImport, actualizarCarga, agregarSegmento, agruparIdeas, importarFil
 import { generarProyecto } from "@/lib/project-gen";
 import { leerHilo } from "@/lib/gmail/thread";
 import { armarLote, cambiarLote, deshacerLote, imagenesDeMensaje, nombreLoteDeMensaje, quitarImagen, renombrarLote } from "@/lib/lotes";
-import { startSearchJob, repeatSearchJob, cancelJob as cancelJobImpl, type CanalBusqueda } from "@/lib/search/engine";
+import { agentePorNombre, crearLlave, revocarLlave, type Scope } from "@/lib/api-keys";
+import { repeatSearchJob, cancelJob as cancelJobImpl } from "@/lib/search/engine";
+import { ErrorServicio, checkBatch, crearBorrador, editarBorrador, enviarPorGmail, gmailLabel, gmailPriorProblems, iniciarBusqueda, upsertGmailDraft } from "@/lib/servicios";
 
 export type FormState = { ok?: boolean; error?: string; message?: string; fields?: Record<string, string>; detener?: boolean } | null;
+
+/** Error de negocio → mensaje en pantalla; lo demás sigue siendo un error. */
+function errorDe(e: unknown): FormState {
+  if (e instanceof ErrorServicio) return { error: e.message };
+  throw e;
+}
 
 async function requireProfile() {
   const p = await readProfile();
@@ -90,25 +98,11 @@ export async function saveSettings(_: FormState, fd: FormData): Promise<FormStat
 
 export async function createDraft(prospectId: number, sinVariables = true): Promise<FormState> {
   const yo = await requireActor();
-  const profile = await requireProfile();
-  const p = await get<{ project_id: number; estado: string; lista: string }>("SELECT project_id, estado, lista FROM prospects WHERE id = ?", prospectId);
-  if (!p) return { error: "Prospecto no encontrado." };
-  if (p.lista === "descartado") return { error: "está descartado." };
-  if (!["investigado", "en_espera"].includes(p.estado)) return { error: p.estado === "borrador" ? "ya tiene borrador." : "ya fue contactado." };
-  if (await get("SELECT 1 FROM messages WHERE prospect_id = ? AND estado IN ('borrador','aprobado')", prospectId))
-    return { error: "Ya tiene un borrador." };
-  const d = await buildDraft(prospectId, profile, { sinVariables });
-  if (!d.para) return { error: "No tiene correo verificado. Úsalo como contacto de WhatsApp." };
-  const blocker = await contactBlocker(d.para, p.project_id, prospectId);
-  if (blocker) return { error: blocker };
-  await tx(async () => {
-    await run(
-      `INSERT INTO messages (prospect_id, canal, direccion, template_id, template_version, para, asunto, cuerpo, cuerpo_original, validacion_json, estado, creado_por)
-       VALUES (?, 'correo', 'salida', ?, ?, ?, ?, ?, ?, ?, 'borrador', ?)`,
-      prospectId, d.templateId, d.templateVersion, d.para, d.asunto, d.cuerpo, d.cuerpo, JSON.stringify(d.issues), yo.id,
-    );
-    await run("UPDATE prospects SET estado = 'borrador', actualizado_en = datetime('now') WHERE id = ?", prospectId);
-  });
+  try {
+    await crearBorrador(yo, prospectId, sinVariables);
+  } catch (e) {
+    return errorDe(e);
+  }
   refresh();
   return { ok: true, message: "Borrador creado." };
 }
@@ -153,18 +147,14 @@ export async function postponeProspect(prospectId: number, fecha: string) {
 /* ---------- Borradores ---------- */
 
 export async function updateDraft(_: FormState, fd: FormData): Promise<FormState> {
-  await requireActor();
-  const id = Number(fd.get("id"));
-  const asunto = String(fd.get("asunto") ?? "");
-  const cuerpo = String(fd.get("cuerpo") ?? "");
-  const m = await get<{ project_id: number; ficha_json: string; estado: string }>(
-    "SELECT p.project_id, p.ficha_json, m.estado FROM messages m JOIN prospects p ON p.id = m.prospect_id WHERE m.id = ?", id);
-  if (!m || !["borrador", "aprobado"].includes(m.estado)) return { error: "Este borrador ya no se puede editar." };
-  const issues = validateEmail(asunto, cuerpo, await validatorContext(m.project_id, json(m.ficha_json, {})));
-  // La edición guarda el antes (cuerpo_original) y el después: alimenta el aprendizaje de estilo (6.8).
-  await run("UPDATE messages SET asunto = ?, cuerpo = ?, validacion_json = ?, estado = 'borrador' WHERE id = ?", asunto, cuerpo, JSON.stringify(issues), id);
-  refresh();
-  return { ok: true, message: blocks(issues) ? "Guardado. Aún hay reglas que bloquean el envío." : "Guardado." };
+  const yo = await requireActor();
+  try {
+    const issues = await editarBorrador(yo, Number(fd.get("id")), String(fd.get("asunto") ?? ""), String(fd.get("cuerpo") ?? ""));
+    refresh();
+    return { ok: true, message: blocks(issues) ? "Guardado. Aún hay reglas que bloquean el envío." : "Guardado." };
+  } catch (e) {
+    return errorDe(e);
+  }
 }
 
 export async function discardDraft(messageId: number) {
@@ -173,30 +163,6 @@ export async function discardDraft(messageId: number) {
   await run("UPDATE messages SET estado = 'descartado' WHERE id = ?", messageId);
   if (m) await run("UPDATE prospects SET estado = 'investigado' WHERE id = ? AND estado = 'borrador'", m.prospect_id);
   refresh();
-}
-
-type BatchRow = { id: number; prospect_id: number; para: string; estado: string; validacion_json: string; nombre: string; asunto: string; cuerpo: string; gmail_draft_id: string | null };
-
-/**
- * Revisión previa a cualquier envío: estado, validador, duplicados y lista de supresión.
- * Recibe exactamente la lista que el usuario vio (sección 9, "aprobación por lote").
- */
-async function checkBatch(projectId: number, messageIds: number[]): Promise<{ rows: BatchRow[] } | { error: string }> {
-  const ids = z.array(z.number().int()).min(1).parse(messageIds);
-  const problems: string[] = [];
-  const rows: BatchRow[] = [];
-  for (const id of ids) {
-    const r = await get<BatchRow & { para: string | null }>(
-      `SELECT m.id, m.prospect_id, m.para, m.estado, m.validacion_json, m.asunto, m.cuerpo, m.gmail_draft_id, o.nombre
-       FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id WHERE m.id = ? AND p.project_id = ?`, id, projectId);
-    if (!r || !["borrador", "aprobado"].includes(r.estado)) { problems.push("Un borrador cambió; recarga la lista."); continue; }
-    if (!r.para) { problems.push(`${r.nombre}: sin destinatario.`); continue; }
-    if (blocks(json(r.validacion_json, []))) problems.push(`${r.nombre}: tiene reglas sin resolver.`);
-    const b = await contactBlocker(r.para, projectId, r.prospect_id);
-    if (b) problems.push(`${r.nombre}: ${b}`);
-    rows.push(r as BatchRow);
-  }
-  return problems.length ? { error: problems.join(" ") } : { rows };
 }
 
 /**
@@ -452,14 +418,15 @@ export async function makeBrochure(replyId: number, indicacion?: string): Promis
 
 export async function startSearch(_: FormState, fd: FormData): Promise<FormState> {
   const yo = await requireActor();
-  await requireProfile();
-  const segmentId = Number(fd.get("segmentId"));
-  const cuantos = Math.max(1, Math.min(25, Number(fd.get("cuantos") ?? 10)));
-  const presupuesto = Math.max(0.2, Math.min(50, Number(fd.get("presupuesto") ?? (await readSettings()).presupuestoBusquedaUsd)));
-  const c = String(fd.get("canal") ?? "correo");
-  const canal: CanalBusqueda = c === "whatsapp" || c === "cualquiera" ? c : "correo";
   try {
-    await startSearchJob(yo, segmentId, cuantos, presupuesto, canal, String(fd.get("indicaciones") ?? ""), String(fd.get("pais") ?? "México"));
+    await iniciarBusqueda(yo, {
+      segmento: Number(fd.get("segmentId")),
+      cuantos: Number(fd.get("cuantos") ?? 10),
+      presupuesto: fd.get("presupuesto") ? Number(fd.get("presupuesto")) : undefined,
+      canal: ["whatsapp", "cualquiera"].includes(String(fd.get("canal"))) ? (String(fd.get("canal")) as "whatsapp" | "cualquiera") : "correo",
+      indicaciones: String(fd.get("indicaciones") ?? ""),
+      pais: String(fd.get("pais") ?? "México"),
+    });
   } catch (e) {
     return { error: (e as Error).message };
   }
@@ -508,33 +475,6 @@ export async function disconnectGmail() {
   refresh();
 }
 
-const gmailLabel = async (projectId: number) => {
-  const p = (await get<{ nombre: string; config_json: string }>("SELECT nombre, config_json FROM projects WHERE id = ?", projectId))!;
-  return json<{ gmail?: { etiqueta?: string } }>(p.config_json, {}).gmail?.etiqueta ?? `Prospección/${p.nombre}`;
-};
-
-async function upsertGmailDraft(r: BatchRow, fromName: string, label: string): Promise<string> {
-  if (r.gmail_draft_id && (await gmailApi.draftExists(r.gmail_draft_id))) {
-    const d = await gmailApi.updateDraft(r.gmail_draft_id, { to: r.para, subject: r.asunto, body: r.cuerpo, fromName, images: await imagenesDeMensaje(r.id) });
-    await run("UPDATE messages SET gmail_message_id = ?, gmail_thread_id = ? WHERE id = ?", d.messageId, d.threadId, r.id);
-    return d.draftId;
-  }
-  const d = await gmailApi.createDraft({ to: r.para, subject: r.asunto, body: r.cuerpo, fromName, labelName: label, images: await imagenesDeMensaje(r.id) });
-  await run("UPDATE messages SET gmail_draft_id = ?, gmail_message_id = ?, gmail_thread_id = ? WHERE id = ?", d.draftId, d.messageId, d.threadId, r.id);
-  return d.draftId;
-}
-
-/** Revisa en Gmail si ya hubo hilos con ese correo o dominio (sección 3.4, regla 1). */
-async function gmailPriorProblems(rows: BatchRow[]): Promise<string[]> {
-  const out: string[] = [];
-  for (const r of rows) {
-    const t = await gmailApi.priorThread(r.para);
-    const own = (await get<{ c: number }>("SELECT COUNT(*) c FROM messages WHERE id = ? AND gmail_thread_id = ?", r.id, t ?? ""))!.c;
-    if (t && !own) out.push(`${r.nombre}: ya hay un hilo en Gmail con ${r.para} o su dominio.`);
-  }
-  return out;
-}
-
 /** Crea o actualiza los borradores en Gmail, etiquetados. No envía. */
 export async function pushDraftsToGmail(projectId: number, messageIds: number[]): Promise<FormState> {
   await requireActor();
@@ -555,54 +495,18 @@ export async function pushDraftsToGmail(projectId: number, messageIds: number[])
 
 /**
  * Envío por Gmail con aprobación explícita (sección 6.4). Solo se llama desde el botón de confirmación,
- * con la lista que el usuario vio. Ninguna tarea en segundo plano llama esta función.
- */
-/**
- * Envía por Gmail. La pantalla manda uno por uno para mostrar el avance; `verificar` revisa
- * solo el primero de la tanda (redirecciones y firma), como antes.
+ * con la lista que el usuario vio. La pantalla manda uno por uno para mostrar el avance.
  */
 export async function sendViaGmail(projectId: number, messageIds: number[], opts: { verificar?: boolean } = {}): Promise<FormState> {
   const yo = await requireActor();
-  const verificar = opts.verificar ?? true;
-  const profile = await requireProfile();
-  const check = await checkBatch(projectId, messageIds);
-  // Hilo previo, supresión o reglas solo afectan a ese correo.
-  if ("error" in check) return { error: check.error };
-  const label = await gmailLabel(projectId);
-  const tanda = `Tanda ${new Date().toLocaleDateString("es-MX", { day: "2-digit", month: "short" })}`;
-  const enviados: string[] = [];
-  let verificacion = "";
   try {
-    const prior = await gmailPriorProblems(check.rows);
-    if (prior.length) return { error: prior.join(" ") };
-    const from = await gmailApi.account();
-    const firma = Boolean(await gmailApi.signature());
-    for (const r of check.rows) {
-      const draftId = await upsertGmailDraft(r, profile.nombre, label);
-      const s = await gmailApi.sendDraft(draftId, label);
-      await run(
-        "UPDATE messages SET estado = 'enviado', enviado_en = datetime('now','localtime'), aprobado_por = ?, enviado_por = ?, tanda = ?, gmail_message_id = ?, gmail_thread_id = ? WHERE id = ?",
-        from, yo.id, await nombreLoteDeMensaje(r.id) ?? tanda, s.messageId, s.threadId, r.id,
-      );
-      await run("UPDATE prospects SET estado = 'enviado', actualizado_en = datetime('now') WHERE id = ?", r.prospect_id);
-      await audit(yo, "correo_enviado", `${r.para} · ${r.asunto} · desde ${from}`);
-      enviados.push(r.para);
-      if (enviados.length === 1 && verificar) {
-        const v = await gmailApi.verifySent(s.messageId, firma);
-        verificacion = v.ok ? "El primero salió limpio: sin redirecciones y con firma." : `Revisa el primero: ${v.problemas.join("; ")}.`;
-        await run("UPDATE messages SET verificacion = ? WHERE id = ?", verificacion, r.id);
-        if (!firma) verificacion += " Tu cuenta de Gmail no tiene firma configurada.";
-      }
-    }
+    const r = await enviarPorGmail(yo, projectId, messageIds, opts);
+    return { ok: r.ok, message: r.message, error: r.error, detener: r.detener };
   } catch (e) {
+    return errorDe(e);
+  } finally {
     refresh();
-    // Gmail desconectado, límite de Gmail, caída del servicio o sin red: no tiene caso seguir con los demás.
-    const st = e instanceof gmailApi.GmailError ? e.status : 0;
-    const detener = e instanceof GmailNotConnected || st === 429 || st === 401 || st >= 500 || /quota|rate ?limit|límite|fetch failed|network/i.test((e as Error).message);
-    return { error: `${enviados.length ? `Se enviaron ${enviados.length}; luego falló: ` : ""}${(e as Error).message}`, detener };
   }
-  refresh();
-  return { ok: true, message: `${enviados.length} enviado(s) desde ${await gmailApi.account()}. ${verificacion}` };
 }
 
 /** Manda una copia a tu propio buzón para ver cómo llega (las pruebas van a buzones propios). */
@@ -1033,4 +937,33 @@ export async function applyAssistant(projectId: number, propuestas: Propuesta[])
   refresh();
   if (!partes.length) return { error: errores.join(" ") || "No se aplicó nada: los elementos cambiaron. Vuelve a pedirlo." };
   return { ok: true, message: `Listo: ${partes.join(", ")}.`, error: errores.length ? errores.join(" ") : undefined };
+}
+
+/* ---------- Agentes (llaves de API) ---------- */
+
+/** Crea (o reusa) el usuario agente y le genera una llave. La llave completa solo se devuelve aquí. */
+export async function crearLlaveAgente(_: FormState, fd: FormData): Promise<FormState & { llave?: string }> {
+  const yo = await requireActor();
+  const nombre = z.string().trim().min(2, "Ponle nombre al agente.").max(40).safeParse(String(fd.get("agente") ?? ""));
+  if (!nombre.success) return { error: nombre.error.issues[0].message };
+  const scopes: Scope[] = ["leer"];
+  if (fd.get("escribir") === "on") scopes.push("escribir");
+  if (fd.get("enviar") === "on") scopes.push("enviar");
+  try {
+    const agente = await agentePorNombre(nombre.data);
+    const { llave } = await crearLlave(agente, nombre.data, scopes, yo.id);
+    await audit(yo, "llave_creada", `${nombre.data} · ${llave.slice(0, 8)} · ${scopes.join(",")}`);
+    refresh();
+    return { ok: true, llave };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+}
+
+export async function revocarLlaveAgente(id: number): Promise<FormState> {
+  const yo = await requireActor();
+  await revocarLlave(z.number().int().parse(id));
+  await audit(yo, "llave_revocada", String(id));
+  refresh();
+  return { ok: true, message: "Llave revocada." };
 }

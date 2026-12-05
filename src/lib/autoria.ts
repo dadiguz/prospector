@@ -18,7 +18,7 @@ export async function asignarHistorico() {
 export async function equipo(): Promise<Persona[]> {
   return all<Persona>(
     `SELECT id, COALESCE(NULLIF(name, ''), split_part(email, '@', 1)) nombre, email correo, image avatar, tipo
-     FROM users WHERE email IS NOT NULL ORDER BY tipo, id`,
+     FROM users WHERE email IS NOT NULL ORDER BY tipo DESC, id`,
   );
 }
 

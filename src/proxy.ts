@@ -6,7 +6,7 @@ import authConfig from "@/auth.config";
 // cada server action y cada ruta /api vuelve a validar la sesión con requireActor().
 const { auth } = NextAuth(authConfig);
 
-const PUBLICAS = ["/login", "/api/auth", "/api/salud"];
+const PUBLICAS = ["/login", "/api/auth", "/api/salud", "/api/v1/openapi.json"];
 
 export default auth((req) => {
   const { pathname } = req.nextUrl;
