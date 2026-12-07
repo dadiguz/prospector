@@ -4,6 +4,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { dataDir } from "./paths";
 import { get, run } from "./db";
+import { leerPreferencias, type Cual } from "./preferencias";
+import { usuarioEnCurso } from "./quien";
 
 /**
  * Secretos (API key de Claude, token de Gmail): sección 14.3.
@@ -13,6 +15,9 @@ import { get, run } from "./db";
  * En una Mac sin APP_SECRET (modo local de antes):
  *   3) Llavero del sistema, o archivo cifrado en la carpeta de datos.
  * Nunca en el repo, en logs ni en el perfil; en la base solo cifrado.
+ *
+ * La API key de Claude tiene una estándar (compartida; la guardada en la base gana a la del entorno)
+ * y cada cuenta puede guardar la suya y elegir usarla (solo con APP_SECRET).
  */
 const SERVICE = "Prospector";
 export type SecretName = "anthropic_api_key" | "gmail_oauth";
@@ -45,7 +50,7 @@ function descifrar(key: Buffer, guardado: string): string | null {
   }
 }
 
-const kvKey = (name: SecretName) => `secreto:${name}`;
+const kvKey = (name: SecretName, uid?: number | null) => (uid ? `secreto:${name}:u${uid}` : `secreto:${name}`);
 
 /* ---------- Modo local de antes: llavero o archivo cifrado ---------- */
 
@@ -92,30 +97,52 @@ async function getLocal(name: SecretName): Promise<string | null> {
 
 /* ---------- API ---------- */
 
+async function guardadoEnBase(name: SecretName, uid?: number | null): Promise<string | null> {
+  const key = appKey();
+  if (!key) return null;
+  const guardado = (await get<{ value: string }>("SELECT value FROM kv WHERE key = ?", kvKey(name, uid)))?.value;
+  return guardado ? descifrar(key, guardado) : null;
+}
+
+const delEntorno = (name: SecretName) => (ENV[name] ? process.env[ENV[name]!] || null : null);
+
+/** La estándar o la de una cuenta, sin mirar qué eligió nadie. */
+export async function getSecretDe(name: SecretName, cual: Cual, uid: number | null): Promise<string | null> {
+  if (cual === "mio") return uid ? guardadoEnBase(name, uid) : null;
+  if (appKey()) return (await guardadoEnBase(name)) ?? delEntorno(name);
+  return delEntorno(name) ?? getLocal(name);
+}
+
+/** La que se usa ahora: la de la cuenta en curso si eligió la suya y existe; si no, la estándar. */
 export async function getSecret(name: SecretName): Promise<string | null> {
-  const env = ENV[name] ? process.env[ENV[name]!] : undefined;
-  if (env) return env;
-  const key = appKey();
-  if (key) {
-    const guardado = (await get<{ value: string }>("SELECT value FROM kv WHERE key = ?", kvKey(name)))?.value;
-    if (guardado) return descifrar(key, guardado);
-    return null;
+  if (name === "anthropic_api_key") {
+    const uid = await usuarioEnCurso();
+    if ((await leerPreferencias(uid)).llave === "mio") {
+      const mia = await getSecretDe(name, "mio", uid);
+      if (mia) return mia;
+    }
   }
-  return getLocal(name);
+  return getSecretDe(name, "estandar", null);
 }
 
-/** Dónde quedaría guardado (para mostrarlo en Ajustes). */
-export function dondeSecreto(name: SecretName): DondeSecreto | null {
-  if (ENV[name] && process.env[ENV[name]!]) return "entorno";
-  return appKey() ? "base_cifrada" : null;
+/** De dónde sale la estándar (para mostrarlo en Ajustes y saber si se puede borrar). */
+export async function origenEstandar(name: SecretName): Promise<"base" | "entorno" | "local" | null> {
+  if (appKey() && (await guardadoEnBase(name))) return "base";
+  if (delEntorno(name)) return "entorno";
+  if (!appKey() && (await getLocal(name))) return "local";
+  return null;
 }
 
-export async function setSecret(name: SecretName, value: string): Promise<DondeSecreto> {
+/** ¿Se pueden guardar llaves por cuenta? (hace falta APP_SECRET para cifrarlas). */
+export const llavesPorCuenta = () => Boolean(appKey());
+
+export async function setSecret(name: SecretName, value: string, uid: number | null = null): Promise<DondeSecreto> {
   const key = appKey();
+  if (uid && !key) throw new Error("Para guardar una llave propia hace falta APP_SECRET.");
   if (key) {
     await run(
       "INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, actualizado_en = datetime('now')",
-      kvKey(name), cifrar(key, value),
+      kvKey(name, uid), cifrar(key, value),
     );
     return "base_cifrada";
   }
@@ -137,9 +164,9 @@ export async function setSecret(name: SecretName, value: string): Promise<DondeS
   return "archivo_cifrado";
 }
 
-export async function deleteSecret(name: SecretName) {
-  if (appKey()) {
-    await run("DELETE FROM kv WHERE key = ?", kvKey(name));
+export async function deleteSecret(name: SecretName, uid: number | null = null) {
+  if (appKey() || uid) {
+    await run("DELETE FROM kv WHERE key = ?", kvKey(name, uid));
     return;
   }
   const Entry = await keyring();

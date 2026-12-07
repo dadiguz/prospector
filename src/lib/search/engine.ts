@@ -1,4 +1,5 @@
 import dns from "node:dns/promises";
+import { comoUsuario } from "../quien";
 import { z } from "zod";
 import { all, audit, get, json, insert, run, tx } from "../db";
 import { extract, research, PausedError, NoApiKeyError } from "../llm";
@@ -253,9 +254,22 @@ async function finish(jobId: number, estado: "hecho" | "fallo", mensaje: string)
   setTimeout(() => void startQueued(), 0);
 }
 
+/** Corre con el perfil y la llave que eligió quien lanzó la búsqueda. */
 async function runJob(jobId: number) {
   if (running.has(jobId)) return;
-  running.add(jobId);
+  running.add(jobId); // antes del primer await: startQueued cuenta con eso
+  let autor: number | null | undefined;
+  try {
+    autor = (await get<{ creado_por: number | null }>("SELECT creado_por FROM jobs WHERE id = ?", jobId))?.creado_por;
+  } catch (e) {
+    running.delete(jobId);
+    throw e;
+  }
+  return comoUsuario(autor, () => correrJob(jobId));
+}
+
+/** Cuerpo del job; quien lo llama ya lo metió en `running`, y aquí se saca al terminar. */
+async function correrJob(jobId: number) {
   try {
     await run("UPDATE jobs SET estado = 'en_curso', reanudar_despues = NULL, actualizado_en = datetime('now') WHERE id = ? AND estado IN ('pendiente','en_pausa','en_curso')", jobId);
     for (;;) {

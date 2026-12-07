@@ -1,7 +1,10 @@
 import { Suspense } from "react";
 import { io } from "next/cache";
-import { readProfile, readSettings } from "@/lib/profile";
-import { getSecret, mask } from "@/lib/secrets";
+import { perfilesCompartidos, readProfileDe, readSettings, type Profile } from "@/lib/profile";
+import { getSecretDe, llavesPorCuenta, mask, origenEstandar } from "@/lib/secrets";
+import { leerPreferencias } from "@/lib/preferencias";
+import { requireActor } from "@/lib/auth/actor";
+import { Opcion } from "./opciones";
 import { dataDir } from "@/lib/paths";
 import { all } from "@/lib/db";
 import { PageTitle, Section, Badge, Fold } from "@/components/ui";
@@ -9,7 +12,7 @@ import { ProfileForm } from "./profile-form";
 import { ApiKeyForm, SettingsForm, GmailClientForm, DatosButtons } from "./forms";
 import { gmailStatus } from "@/lib/gmail/oauth";
 import { ActionButton } from "@/components/client";
-import { disconnectGmail } from "@/app/actions";
+import { borrarPerfil, disconnectGmail, removeApiKey, usarLlave, usarPerfil } from "@/app/actions";
 import { listarLlaves } from "@/lib/api-keys";
 import { Agentes } from "./agentes";
 
@@ -20,9 +23,18 @@ async function AjustesContent({ searchParams }: PageProps<"/ajustes">) {
   await io();
   const gmail = await gmailStatus();
   const gmailMsg = typeof sp.gmail === "string" ? sp.gmail : null;
-  const profile = await readProfile();
+  const yo = await requireActor();
+  const prefs = await leerPreferencias(yo.id);
+  const compartidos = await perfilesCompartidos();
+  const mio = await readProfileDe("mio", yo.id);
+  const perfilEnUso = prefs.perfil === "mio" ? (mio ? "mio" : "estandar") : compartidos.some((p) => p.id === prefs.perfil) ? prefs.perfil : "estandar";
   const settings = await readSettings();
-  const key = await getSecret("anthropic_api_key");
+  const llaveEstandar = await getSecretDe("anthropic_api_key", "estandar", null);
+  const origen = await origenEstandar("anthropic_api_key");
+  const llaveMia = await getSecretDe("anthropic_api_key", "mio", yo.id);
+  const llaveEnUso = prefs.llave === "mio" && llaveMia ? "mio" : "estandar";
+  const key = llaveEnUso === "mio" ? llaveMia : llaveEstandar;
+  const resumen = (p: Profile) => [p.nombre, p.empresa].filter(Boolean).join(" · ");
   const llaves = (await listarLlaves()).map((k) => ({
     id: k.id, prefijo: k.prefijo, scopes: k.scopes, creada: cuando(k.creado_en) ?? "", ultimoUso: cuando(k.ultimo_uso), revocada: Boolean(k.revocada_en),
     agente: { id: k.agente_id, nombre: k.agente, avatar: k.avatar },
@@ -36,12 +48,52 @@ async function AjustesContent({ searchParams }: PageProps<"/ajustes">) {
       <PageTitle>Ajustes</PageTitle>
 
       <Section title="Perfil">
-        <ProfileForm profile={profile} />
+        <div className="border-t border-line">
+          {compartidos.length === 0 && (
+            <Opcion titulo="Estándar" detalle="Sin configurar" enUso={perfilEnUso === "estandar"} abierta>
+              <ProfileForm profile={null} ambito="estandar" />
+            </Opcion>
+          )}
+          {compartidos.map((p) => (
+            <Opcion
+              key={p.id}
+              titulo={p.id === "estandar" ? "Estándar" : p.nombre}
+              detalle={p.id === "estandar" ? resumen(p) : [p.empresa, p.correo].filter(Boolean).join(" · ")}
+              enUso={perfilEnUso === p.id}
+              usar={usarPerfil.bind(null, p.id)}
+            >
+              <ProfileForm profile={p} ambito={p.id} />
+              {p.id !== "estandar" && (
+                <div className="mt-3">
+                  <ActionButton action={borrarPerfil.bind(null, p.id)} className="btn btn-quiet" confirm={`¿Borrar el perfil de ${p.nombre}?`}>
+                    Borrar perfil
+                  </ActionButton>
+                </div>
+              )}
+            </Opcion>
+          ))}
+          <Opcion titulo="Mío" detalle={mio ? resumen(mio) : "Sin configurar"} enUso={perfilEnUso === "mio"} usar={mio ? usarPerfil.bind(null, "mio") : undefined} privado>
+            <ProfileForm profile={mio ?? { nombre: yo.nombre, correo: yo.correo, telefono: "", empresa: compartidos[0]?.empresa ?? "", puesto: "" }} ambito="mio" />
+          </Opcion>
+        </div>
       </Section>
 
-      <Section title="API key de Claude" aside={key ? <Badge tone="ok">Conectada</Badge> : <Badge>Sin conectar</Badge>}>
-        {key && <p className="mb-3 font-mono text-sm text-ink-2">{mask(key)}</p>}
-        <ApiKeyForm hasKey={Boolean(key)} />
+      <Section title="API key de Claude" aside={key ? null : <Badge>Sin conectar</Badge>}>
+        <div className="border-t border-line">
+          <Opcion
+            titulo="Estándar"
+            detalle={llaveEstandar ? `${mask(llaveEstandar)}${origen === "entorno" ? " · del servidor" : ""}` : "Sin configurar"}
+            enUso={llaveEnUso === "estandar"}
+            usar={usarLlave.bind(null, "estandar")}
+          >
+            <ApiKeyForm hasKey={Boolean(llaveEstandar)} ambito="estandar" borrar={origen === "base" || origen === "local" ? removeApiKey.bind(null, "estandar") : undefined} />
+          </Opcion>
+          {llavesPorCuenta() && (
+            <Opcion titulo="Mía" detalle={llaveMia ? mask(llaveMia) : "Sin configurar"} enUso={llaveEnUso === "mio"} usar={llaveMia ? usarLlave.bind(null, "mio") : undefined} privado>
+              <ApiKeyForm hasKey={Boolean(llaveMia)} ambito="mio" borrar={llaveMia ? removeApiKey.bind(null, "mio") : undefined} />
+            </Opcion>
+          )}
+        </div>
       </Section>
 
       <Section

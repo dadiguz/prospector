@@ -12,17 +12,18 @@ const FIELDS: { name: keyof Profile; label: string; type?: string; placeholder: 
   { name: "puesto", label: "Puesto", placeholder: "Ventas" },
 ];
 
-export function ProfileForm({ profile, from }: { profile: Profile | null; from?: string }) {
+export function ProfileForm({ profile, from, ambito }: { profile: Profile | null; from?: string; ambito?: string }) {
   return (
     <StatefulForm action={saveProfile} className="space-y-4">
       {(state, pending) => (
         <>
           {from && <input type="hidden" name="from" value={from} />}
+          {ambito && <input type="hidden" name="ambito" value={ambito} />}
           {FIELDS.map((f) => (
             <div key={f.name}>
-              <label className="label" htmlFor={f.name}>{f.label}</label>
+              <label className="label" htmlFor={`${ambito ?? "p"}-${f.name}`}>{f.label}</label>
               <input
-                id={f.name}
+                id={`${ambito ?? "p"}-${f.name}`}
                 name={f.name}
                 type={f.type ?? "text"}
                 className="input"
@@ -33,7 +34,7 @@ export function ProfileForm({ profile, from }: { profile: Profile | null; from?:
             </div>
           ))}
           <div className="flex items-center gap-4 pt-2">
-            <button className={from ? "btn btn-primary" : "btn"} disabled={pending}>{pending ? "Guardando…" : from ? "Continuar" : "Guardar perfil"}</button>
+            <button className={from ? "btn btn-primary" : "btn"} disabled={pending}>{pending ? "Guardando…" : from ? "Continuar" : "Guardar"}</button>
             <FormMessage state={state} />
           </div>
         </>

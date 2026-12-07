@@ -5,8 +5,9 @@ import { requireActor } from "@/lib/auth/actor";
 import { refresh } from "next/cache";
 import { z } from "zod";
 import { all, audit, get, json, run, tx } from "@/lib/db";
-import { ProfileSchema, readProfile, readSettings, writeProfile, writeSettings, SettingsSchema } from "@/lib/profile";
-import { deleteSecret, setSecret } from "@/lib/secrets";
+import { ProfileSchema, borrarCompartido, readProfile, readProfileDe, readSettings, writeProfile, writeSettings, SettingsSchema } from "@/lib/profile";
+import { deleteSecret, getSecretDe, llavesPorCuenta, setSecret } from "@/lib/secrets";
+import { usar, type Cual } from "@/lib/preferencias";
 import { validateApiKey, write as llmWrite, NoApiKeyError } from "@/lib/llm";
 import { validatorContext, stripMissing } from "@/lib/drafts";
 import { ARREGLOS_AUTO, aplicarArreglos } from "@/lib/fixes";
@@ -45,37 +46,78 @@ async function requireProfile() {
 
 /* ---------- Perfil y ajustes ---------- */
 
+const ambitoDe = (fd: FormData): Cual => (fd.get("ambito") === "mio" ? "mio" : "estandar");
+
 export async function saveProfile(_: FormState, fd: FormData): Promise<FormState> {
   const yo = await requireActor();
+  const ambito = String(fd.get("ambito") ?? "") || "estandar";
   const raw = Object.fromEntries(["nombre", "correo", "telefono", "empresa", "puesto"].map((k) => [k, String(fd.get(k) ?? "")]));
   const parsed = ProfileSchema.safeParse(raw);
   if (!parsed.success) return { error: parsed.error.issues[0].message, fields: raw };
   const first = !await readProfile();
-  await writeProfile(parsed.data);
-  await audit(yo, "perfil_guardado");
+  try {
+    await writeProfile(parsed.data, ambito, yo.id);
+  } catch (e) {
+    return { error: (e as Error).message, fields: raw };
+  }
+  // Guardar el propio es elegirlo.
+  if (ambito === "mio") await usar(yo.id, "perfil", "mio");
+  await audit(yo, "perfil_guardado", ambito);
   if (first || fd.get("from") === "bienvenida") redirect("/");
   refresh();
-  return { ok: true, message: "Perfil guardado." };
+  return { ok: true, message: "Guardado." };
+}
+
+export async function usarPerfil(cual: string): Promise<FormState> {
+  const yo = await requireActor();
+  if (!(await readProfileDe(cual, yo.id))) return { error: "Ese perfil ya no existe." };
+  await usar(yo.id, "perfil", cual);
+  refresh();
+  return null;
+}
+
+export async function borrarPerfil(id: string): Promise<FormState> {
+  const yo = await requireActor();
+  try {
+    await borrarCompartido(id);
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+  await audit(yo, "perfil_borrado", id);
+  refresh();
+  return null;
 }
 
 export async function saveApiKey(_: FormState, fd: FormData): Promise<FormState> {
   const yo = await requireActor();
+  const ambito = ambitoDe(fd);
   const key = String(fd.get("apiKey") ?? "").trim();
-  if (!key) return { error: "Pega tu API key." };
+  if (!key) return { error: "Pega la API key." };
+  if (ambito === "mio" && !llavesPorCuenta()) return { error: "Para llaves propias hace falta APP_SECRET en el servidor." };
   const v = await validateApiKey(key);
   if (!v.ok) return { error: v.error };
-  const where = await setSecret("anthropic_api_key", key);
-  await audit(yo, "api_key_guardada", where);
+  const where = await setSecret("anthropic_api_key", key, ambito === "mio" ? yo.id : null);
+  if (ambito === "mio") await usar(yo.id, "llave", "mio");
+  await audit(yo, "api_key_guardada", `${ambito}, ${where}`);
   refresh();
-  const MSG = { entorno: "Conectada.", base_cifrada: "Conectada. Guardada cifrada en la base.", llavero: "Conectada. Guardada en el llavero del sistema.", archivo_cifrado: "Conectada. Guardada en un archivo cifrado (no hay llavero disponible)." };
+  const MSG = { entorno: "Conectada.", base_cifrada: "Conectada. Guardada cifrada.", llavero: "Conectada. Guardada en el llavero del sistema.", archivo_cifrado: "Conectada. Guardada en un archivo cifrado." };
   return { ok: true, message: MSG[where] };
 }
 
-export async function removeApiKey() {
+export async function removeApiKey(cual: Cual = "estandar") {
   const yo = await requireActor();
-  await deleteSecret("anthropic_api_key");
-  await audit(yo, "api_key_borrada");
+  await deleteSecret("anthropic_api_key", cual === "mio" ? yo.id : null);
+  if (cual === "mio") await usar(yo.id, "llave", "estandar");
+  await audit(yo, "api_key_borrada", cual);
   refresh();
+}
+
+export async function usarLlave(cual: Cual): Promise<FormState> {
+  const yo = await requireActor();
+  if (cual === "mio" && !(await getSecretDe("anthropic_api_key", "mio", yo.id))) return { error: "Primero guarda tu llave." };
+  await usar(yo.id, "llave", cual);
+  refresh();
+  return null;
 }
 
 export async function saveSettings(_: FormState, fd: FormData): Promise<FormState> {

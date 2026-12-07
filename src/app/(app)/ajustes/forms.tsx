@@ -1,6 +1,6 @@
 "use client";
 
-import { removeApiKey, saveApiKey, saveSettings, saveGmailClient } from "@/app/actions";
+import { saveApiKey, saveSettings, saveGmailClient } from "@/app/actions";
 import { useRef, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Info } from "@/components/info";
@@ -8,12 +8,13 @@ import { toast } from "@/components/toaster";
 import { ActionButton, FormMessage, StatefulForm } from "@/components/client";
 import type { Settings } from "@/lib/profile";
 
-export function ApiKeyForm({ hasKey }: { hasKey: boolean }) {
+export function ApiKeyForm({ hasKey, ambito, borrar }: { hasKey: boolean; ambito: "estandar" | "mio"; borrar?: () => Promise<void> }) {
   return (
     <div className="space-y-3">
       <StatefulForm action={saveApiKey} className="flex flex-wrap items-start gap-2">
         {(state, pending) => (
           <>
+            <input type="hidden" name="ambito" value={ambito} />
             <input
               name="apiKey"
               type="password"
@@ -26,8 +27,8 @@ export function ApiKeyForm({ hasKey }: { hasKey: boolean }) {
           </>
         )}
       </StatefulForm>
-      {hasKey && (
-        <ActionButton action={removeApiKey} className="btn btn-quiet" confirm="¿Borrar la API key de este equipo?">
+      {borrar && (
+        <ActionButton action={borrar} className="btn btn-quiet" confirm={ambito === "mio" ? "¿Borrar tu llave?" : "¿Borrar la llave estándar del equipo?"}>
           Borrar llave
         </ActionButton>
       )}
@@ -114,7 +115,7 @@ export function DatosButtons() {
               .catch(() => ({ error: "No se pudo subir el archivo." }));
             if (r.error) toast(r.error, "error");
             else {
-              toast(`Importado: ${r.prospectos} prospectos`);
+              toast(`Importado: ${r.prospectos} prospectos${r.perfil ? ` · perfil de ${r.perfil} agregado` : ""}`);
               router.refresh();
             }
           });

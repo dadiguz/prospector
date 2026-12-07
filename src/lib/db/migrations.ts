@@ -10,12 +10,14 @@
  * Lo usa la migración 4 y asignarHistorico() (migrar-a-postgres, importar respaldos viejos). Sentencias separadas por ";\n".
  */
 const DUENO = `(SELECT u.id FROM users u JOIN kv ON kv.key = 'perfil' AND u.email = lower(trim(kv.value::json->>'correo')))`;
+/** Tablas con columna creado_por. */
+export const TABLAS_CON_AUTOR = ["search_runs", "jobs", "prospects", "reply_events", "followups", "lotes", "cargas", "labels", "messages"];
 export const ASIGNAR_HISTORICO = [
   `INSERT INTO users (name, email)
    SELECT COALESCE(NULLIF(trim(value::json->>'nombre'), ''), split_part(value::json->>'correo', '@', 1)), lower(trim(value::json->>'correo'))
    FROM kv WHERE key = 'perfil' AND position('@' in COALESCE(value::json->>'correo', '')) > 1
    ON CONFLICT (email) DO NOTHING`,
-  ...["search_runs", "jobs", "prospects", "reply_events", "followups", "lotes", "cargas", "labels", "messages"].map(
+  ...TABLAS_CON_AUTOR.map(
     (t) => `UPDATE ${t} SET creado_por = ${DUENO} WHERE creado_por IS NULL`,
   ),
   `UPDATE messages SET enviado_por = ${DUENO} WHERE enviado_por IS NULL AND estado = 'enviado' AND direccion = 'salida'`,
