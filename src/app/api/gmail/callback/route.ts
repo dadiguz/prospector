@@ -2,7 +2,7 @@ import { requireActorApi } from "@/lib/auth/actor";
 import { NextResponse, type NextRequest } from "next/server";
 import { handleCallback } from "@/lib/gmail/oauth";
 import { audit } from "@/lib/db";
-import { readProfile } from "@/lib/profile";
+import { readProfileDe } from "@/lib/profile";
 
 export async function GET(req: NextRequest) {
   const sesion = await requireActorApi();
@@ -14,10 +14,12 @@ export async function GET(req: NextRequest) {
   const code = p.get("code");
   if (!state || !code) return back("Respuesta incompleta de Google.");
   try {
-    const email = await handleCallback(state, code);
-    await audit(sesion.actor, "gmail_conectado", email);
-    const perfil = (await readProfile())?.correo?.toLowerCase();
-    return back(perfil && perfil !== email.toLowerCase() ? `Conectado como ${email}, que no es el correo de tu perfil (${perfil}).` : `Conectado como ${email}.`);
+    const r = await handleCallback(state, code);
+    const email = r.email;
+    await audit(sesion.actor, "gmail_conectado", `${r.perfil}: ${email}`);
+    const m = /^u(\d+)$/.exec(r.perfil);
+    const perfil = (await readProfileDe(m ? "mio" : r.perfil, m ? Number(m[1]) : null))?.correo?.toLowerCase();
+    return back(perfil && perfil !== email.toLowerCase() ? `Conectado como ${email}, que no es el correo del perfil (${perfil}).` : `Conectado como ${email}.`);
   } catch (e) {
     return back((e as Error).message);
   }

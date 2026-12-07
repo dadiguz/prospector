@@ -46,15 +46,22 @@ export async function readProfileDe(cual: string, uid: number | null): Promise<P
   return parse((await otrosCompartidos()).find((x) => x.id === cual) ?? null);
 }
 
-/** El perfil con el que trabaja quien está en curso: el que eligió, o el estándar. */
-export async function readProfile(): Promise<Profile | null> {
+/** Clave estable de un perfil (para su Gmail): "estandar", el id de un compartido, o "u<id>" para el privado. */
+export const clavePerfil = (cual: string, uid: number | null) => (cual === "mio" ? `u${uid}` : cual);
+
+/** Qué perfil usa quien está en curso: el que eligió si existe; si no, el estándar. */
+export async function perfilEnUso(): Promise<{ cual: string; uid: number | null; clave: string; perfil: Profile | null }> {
   const uid = await usuarioEnCurso();
   const cual = (await leerPreferencias(uid)).perfil;
   if (cual !== "estandar") {
     const elegido = await readProfileDe(cual, uid);
-    if (elegido) return elegido;
+    if (elegido) return { cual, uid, clave: clavePerfil(cual, uid), perfil: elegido };
   }
-  return readProfileDe("estandar", null);
+  return { cual: "estandar", uid, clave: "estandar", perfil: await readProfileDe("estandar", null) };
+}
+
+export async function readProfile(): Promise<Profile | null> {
+  return (await perfilEnUso()).perfil;
 }
 
 export async function writeProfile(p: Profile, cual = "estandar", uid: number | null = null) {

@@ -513,4 +513,10 @@ CREATE TABLE api_keys (
 CREATE INDEX api_keys_user ON api_keys(user_id);
 `,
   },
+  {
+    // Desde qué Gmail salió cada correo: cada perfil lee las respuestas de su propia cuenta.
+    id: 6,
+    name: "enviado_desde",
+    sql: String.raw`ALTER TABLE messages ADD COLUMN IF NOT EXISTS enviado_desde TEXT;`,
+  },
 ];

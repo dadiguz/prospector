@@ -1,6 +1,6 @@
 "use client";
 
-import { saveProfile } from "@/app/actions";
+import { saveProfile, type FormState } from "@/app/actions";
 import { StatefulForm, FormMessage } from "@/components/client";
 import type { Profile } from "@/lib/profile";
 
@@ -12,9 +12,9 @@ const FIELDS: { name: keyof Profile; label: string; type?: string; placeholder: 
   { name: "puesto", label: "Puesto", placeholder: "Ventas" },
 ];
 
-export function ProfileForm({ profile, from, ambito }: { profile: Profile | null; from?: string; ambito?: string }) {
+export function ProfileForm({ profile, from, ambito, action = saveProfile, boton }: { profile: Profile | null; from?: string; ambito?: string; action?: (s: FormState, fd: FormData) => Promise<FormState>; boton?: string }) {
   return (
-    <StatefulForm action={saveProfile} className="space-y-4">
+    <StatefulForm action={action} className="space-y-4">
       {(state, pending) => (
         <>
           {from && <input type="hidden" name="from" value={from} />}
@@ -34,7 +34,7 @@ export function ProfileForm({ profile, from, ambito }: { profile: Profile | null
             </div>
           ))}
           <div className="flex items-center gap-4 pt-2">
-            <button className={from ? "btn btn-primary" : "btn"} disabled={pending}>{pending ? "Guardando…" : from ? "Continuar" : "Guardar"}</button>
+            <button className={from ? "btn btn-primary" : "btn"} disabled={pending}>{pending ? "Guardando…" : from ? "Continuar" : boton ?? "Guardar"}</button>
             <FormMessage state={state} />
           </div>
         </>

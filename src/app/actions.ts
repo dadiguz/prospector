@@ -5,7 +5,7 @@ import { requireActor } from "@/lib/auth/actor";
 import { refresh } from "next/cache";
 import { z } from "zod";
 import { all, audit, get, json, run, tx } from "@/lib/db";
-import { ProfileSchema, borrarCompartido, readProfile, readProfileDe, readSettings, writeProfile, writeSettings, SettingsSchema } from "@/lib/profile";
+import { ProfileSchema, agregarCompartido, borrarCompartido, clavePerfil, readProfile, readProfileDe, readSettings, writeProfile, writeSettings, SettingsSchema } from "@/lib/profile";
 import { deleteSecret, getSecretDe, llavesPorCuenta, setSecret } from "@/lib/secrets";
 import { usar, type Cual } from "@/lib/preferencias";
 import { validateApiKey, write as llmWrite, NoApiKeyError } from "@/lib/llm";
@@ -507,14 +507,30 @@ export async function saveGmailClient(_: FormState, fd: FormData): Promise<FormS
   await saveGmailClientImpl(clientId, clientSecret);
   await audit(yo, "gmail_cliente_guardado");
   refresh();
-  return { ok: true, message: "Guardado en el llavero. Ahora conecta tu cuenta." };
+  return { ok: true, message: "Guardado. Ahora conecta el Gmail de cada perfil." };
 }
 
-export async function disconnectGmail() {
+/** Desconecta el Gmail de un perfil ("mio" = el privado de quien lo pide). */
+export async function disconnectGmail(cual: string): Promise<FormState> {
   const yo = await requireActor();
-  await gmailDisconnect();
-  await audit(yo, "gmail_desconectado");
+  if (!(await readProfileDe(cual, yo.id))) return { error: "Ese perfil ya no existe." };
+  await gmailDisconnect(clavePerfil(cual, yo.id));
+  await audit(yo, "gmail_desconectado", cual);
   refresh();
+  return null;
+}
+
+/** Crea un perfil compartido nuevo y lo deja en uso para quien lo crea. */
+export async function crearPerfilCompartido(_: FormState, fd: FormData): Promise<FormState> {
+  const yo = await requireActor();
+  const raw = Object.fromEntries(["nombre", "correo", "telefono", "empresa", "puesto"].map((k) => [k, String(fd.get(k) ?? "")]));
+  const parsed = ProfileSchema.safeParse(raw);
+  if (!parsed.success) return { error: parsed.error.issues[0].message, fields: raw };
+  const id = await agregarCompartido(parsed.data);
+  await usar(yo.id, "perfil", id);
+  await audit(yo, "perfil_creado", id);
+  refresh();
+  return { ok: true, message: "Perfil creado." };
 }
 
 /** Crea o actualiza los borradores en Gmail, etiquetados. No envía. */

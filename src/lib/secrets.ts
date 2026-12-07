@@ -50,7 +50,10 @@ function descifrar(key: Buffer, guardado: string): string | null {
   }
 }
 
-const kvKey = (name: SecretName, uid?: number | null) => (uid ? `secreto:${name}:u${uid}` : `secreto:${name}`);
+/** De quién es un secreto: nadie (el estándar), una cuenta (número) o una clave libre (p. ej. "p:estandar" para el Gmail de un perfil). */
+export type Dueno = number | string | null | undefined;
+const sufijo = (d: Dueno) => (typeof d === "number" ? `u${d}` : d || "");
+const kvKey = (name: SecretName, d?: Dueno) => (sufijo(d) ? `secreto:${name}:${sufijo(d)}` : `secreto:${name}`);
 
 /* ---------- Modo local de antes: llavero o archivo cifrado ---------- */
 
@@ -97,10 +100,10 @@ async function getLocal(name: SecretName): Promise<string | null> {
 
 /* ---------- API ---------- */
 
-async function guardadoEnBase(name: SecretName, uid?: number | null): Promise<string | null> {
+async function guardadoEnBase(name: SecretName, d?: Dueno): Promise<string | null> {
   const key = appKey();
   if (!key) return null;
-  const guardado = (await get<{ value: string }>("SELECT value FROM kv WHERE key = ?", kvKey(name, uid)))?.value;
+  const guardado = (await get<{ value: string }>("SELECT value FROM kv WHERE key = ?", kvKey(name, d)))?.value;
   return guardado ? descifrar(key, guardado) : null;
 }
 
@@ -133,18 +136,29 @@ export async function origenEstandar(name: SecretName): Promise<"base" | "entorn
   return null;
 }
 
+/** Secreto de un dueño concreto (sin respaldo al estándar). Sin APP_SECRET, en el archivo cifrado local. */
+export async function getSecretPara(name: SecretName, d: Dueno): Promise<string | null> {
+  if (!sufijo(d)) return getSecretDe(name, "estandar", null);
+  if (appKey()) return guardadoEnBase(name, d);
+  return readVault()[`${name}:${sufijo(d)}`] ?? null;
+}
+
 /** ¿Se pueden guardar llaves por cuenta? (hace falta APP_SECRET para cifrarlas). */
 export const llavesPorCuenta = () => Boolean(appKey());
 
-export async function setSecret(name: SecretName, value: string, uid: number | null = null): Promise<DondeSecreto> {
+export async function setSecret(name: SecretName, value: string, d: Dueno = null): Promise<DondeSecreto> {
   const key = appKey();
-  if (uid && !key) throw new Error("Para guardar una llave propia hace falta APP_SECRET.");
   if (key) {
     await run(
       "INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, actualizado_en = datetime('now')",
-      kvKey(name, uid), cifrar(key, value),
+      kvKey(name, d), cifrar(key, value),
     );
     return "base_cifrada";
+  }
+  if (typeof d === "number") throw new Error("Para guardar una llave propia hace falta APP_SECRET.");
+  if (sufijo(d)) {
+    writeVault({ ...readVault(), [`${name}:${sufijo(d)}`]: value });
+    return "archivo_cifrado";
   }
   const Entry = await keyring();
   if (Entry) {
@@ -164,9 +178,15 @@ export async function setSecret(name: SecretName, value: string, uid: number | n
   return "archivo_cifrado";
 }
 
-export async function deleteSecret(name: SecretName, uid: number | null = null) {
-  if (appKey() || uid) {
-    await run("DELETE FROM kv WHERE key = ?", kvKey(name, uid));
+export async function deleteSecret(name: SecretName, d: Dueno = null) {
+  if (appKey() || typeof d === "number") {
+    await run("DELETE FROM kv WHERE key = ?", kvKey(name, d));
+    return;
+  }
+  if (sufijo(d)) {
+    const v = readVault();
+    delete v[`${name}:${sufijo(d)}`];
+    writeVault(v);
     return;
   }
   const Entry = await keyring();

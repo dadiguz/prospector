@@ -57,7 +57,8 @@ export async function signature(): Promise<string> {
 /** Etiqueta por nombre; la crea si no existe (incluye la jerarquía "Prospección/Proyecto"). */
 const labelCache = new Map<string, string>();
 export async function ensureLabel(name: string): Promise<string> {
-  if (labelCache.has(name)) return labelCache.get(name)!;
+  const clave = `${await account()}|${name}`; // los ids de etiqueta son de cada cuenta
+  if (labelCache.has(clave)) return labelCache.get(clave)!;
   const r = await gmail<{ labels: { id: string; name: string }[] }>("/labels");
   let found = r.labels.find((l) => l.name === name);
   if (!found) {
@@ -66,7 +67,7 @@ export async function ensureLabel(name: string): Promise<string> {
       await gmail("/labels", { json: { name: parent, labelListVisibility: "labelShow", messageListVisibility: "show" } });
     found = await gmail<{ id: string; name: string }>("/labels", { json: { name, labelListVisibility: "labelShow", messageListVisibility: "show" } });
   }
-  labelCache.set(name, found.id);
+  labelCache.set(clave, found.id);
   return found.id;
 }
 

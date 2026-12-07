@@ -5,6 +5,7 @@ import { json } from "../db";
 import { recordReplyEvent, type Clasificacion } from "../replies";
 import { extract, NoApiKeyError } from "../llm";
 import { getSecret } from "../secrets";
+import { readGmail } from "./oauth";
 
 /**
  * Sincronización de respuestas (sección 6.6).
@@ -53,6 +54,9 @@ export type SyncResult = { revisados: number; nuevas: Record<string, number>; en
 
 export async function syncReplies(projectId: number): Promise<SyncResult> {
   const me = (await account()).toLowerCase();
+  // Cada Gmail lee solo lo que salió de él. Lo enviado antes de guardar el remitente es del Gmail del perfil estándar.
+  const estandar = (await readGmail("estandar"))?.email?.toLowerCase();
+  const sinRemitenteEsMio = !estandar || estandar === me;
   const hasKey = Boolean(await getSecret("anthropic_api_key"));
   const result: SyncResult = { revisados: 0, nuevas: {}, enRevision: 0, errores: [] };
 
@@ -61,8 +65,9 @@ export async function syncReplies(projectId: number): Promise<SyncResult> {
      FROM messages m JOIN prospects p ON p.id = m.prospect_id JOIN organizations o ON o.id = p.organization_id
      WHERE p.project_id = ? AND m.estado = 'enviado' AND m.direccion = 'salida' AND m.para IS NOT NULL
        AND m.enviado_en >= date('now', '-120 day')
+       AND (lower(m.enviado_desde) = ? OR (m.enviado_desde IS NULL AND ?))
      ORDER BY m.enviado_en DESC`,
-    projectId,
+    projectId, me, sinRemitenteEsMio,
   );
 
   // Hilos de los enviados sin hilo conocido (historial importado): una búsqueda por etiqueta para todos;

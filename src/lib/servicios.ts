@@ -167,8 +167,8 @@ export async function enviarPorGmail(yo: Autor, projectId: number, messageIds: n
       const draftId = await upsertGmailDraft(r, profile.nombre, label);
       const s = await gmailApi.sendDraft(draftId, label);
       await run(
-        "UPDATE messages SET estado = 'enviado', enviado_en = datetime('now','localtime'), aprobado_por = ?, enviado_por = ?, tanda = ?, gmail_message_id = ?, gmail_thread_id = ? WHERE id = ?",
-        from, yo.id, await nombreLoteDeMensaje(r.id) ?? tanda, s.messageId, s.threadId, r.id,
+        "UPDATE messages SET estado = 'enviado', enviado_en = datetime('now','localtime'), aprobado_por = ?, enviado_por = ?, tanda = ?, gmail_message_id = ?, gmail_thread_id = ?, enviado_desde = ? WHERE id = ?",
+        from, yo.id, await nombreLoteDeMensaje(r.id) ?? tanda, s.messageId, s.threadId, from.toLowerCase(), r.id,
       );
       await run("UPDATE prospects SET estado = 'enviado', actualizado_en = datetime('now') WHERE id = ?", r.prospect_id);
       await audit(yo, "correo_enviado", `${r.para} · ${r.asunto} · desde ${from}`);
